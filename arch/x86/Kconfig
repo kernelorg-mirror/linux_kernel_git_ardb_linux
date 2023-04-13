@@ -2048,6 +2048,11 @@ config RELOCATABLE
 	  it has been loaded at and the compile time physical address
 	  (CONFIG_PHYSICAL_START) is used as the minimum location.
 
+config RELOCATABLE_PIE
+	def_bool y
+	depends on RANDOMIZE_BASE && TOOLS_SUPPORT_RELR && X86_64
+	depends on !CC_IS_GCC || GCC_VERSION >= 140000
+
 config RANDOMIZE_BASE
 	bool "Randomize the address of the kernel image (KASLR)"
 	depends on RELOCATABLE
