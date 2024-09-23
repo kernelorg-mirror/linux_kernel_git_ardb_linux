@@ -2052,6 +2052,8 @@ config RELOCATABLE_PIE
 	def_bool y
 	depends on RANDOMIZE_BASE && TOOLS_SUPPORT_RELR && X86_64
 	depends on !CC_IS_GCC || GCC_VERSION >= 140000
+	select RELR
+	select ARCH_HAS_RELR
 
 config RANDOMIZE_BASE
 	bool "Randomize the address of the kernel image (KASLR)"
@@ -2092,6 +2094,7 @@ config RANDOMIZE_BASE
 config X86_NEED_RELOCS
 	def_bool y
 	depends on RANDOMIZE_BASE || (X86_32 && RELOCATABLE)
+	depends on !RELOCATABLE_PIE
 	select ARCH_VMLINUX_NEEDS_RELOCS
 
 config PHYSICAL_ALIGN
