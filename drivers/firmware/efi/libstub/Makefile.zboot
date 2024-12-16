@@ -4,13 +4,48 @@
 # EFI_ZBOOT_PAYLOAD, EFI_ZBOOT_BFD_TARGET, EFI_ZBOOT_MACH_TYPE and
 # EFI_ZBOOT_FORWARD_CFI
 
+$(obj)/vmlinux: OBJCOPYFLAGS := -R .note -R .note.gnu.build-id -R .comment -S
+$(obj)/vmlinux: vmlinux FORCE
+	$(call if_changed,objcopy)
+
+read_pt_load = pos=$$($(READELF) -lW $< | \
+		awk '$$1 == "LOAD" { n++; o = $$2; s = $$5 } \
+		     END { if (n != 1) exit 1; print o, s }'); \
+	       set -- $$pos; off=$$(($$1)); filesz=$$(($$2))
+
+quiet_cmd_elf_head = SLICE   $@
+      cmd_elf_head = set -e; $(read_pt_load); head -c $$off $< > $@
+
+quiet_cmd_elf_body = SLICE   $@
+      cmd_elf_body = set -e; $(read_pt_load); \
+		     tail -c +$$((off + 1)) $< | head -c $$filesz > $@
+
+quiet_cmd_elf_tail = SLICE   $@
+      cmd_elf_tail = set -e; $(read_pt_load); \
+		     tail -c +$$((off + filesz + 1)) $< > $@
+
+$(obj)/vmlinux.head: $(obj)/vmlinux FORCE
+	$(call if_changed,elf_head)
+
+$(obj)/vmlinux.body: $(obj)/vmlinux FORCE
+	$(call if_changed,elf_body)
+
+$(obj)/vmlinux.tail: $(obj)/vmlinux FORCE
+	$(call if_changed,elf_tail)
+
 comp-type-y				:= gzip
 zboot-method-y				:= gzip
 
 comp-type-$(CONFIG_KERNEL_ZSTD)		:= zstd
 zboot-method-$(CONFIG_KERNEL_ZSTD)	:= zstd22
 
-$(obj)/vmlinuz: $(obj)/$(EFI_ZBOOT_PAYLOAD) FORCE
+payload-y				:= $(EFI_ZBOOT_PAYLOAD)
+payload-$(CONFIG_EFI_ZBOOT_ELF)		:= vmlinux.body
+
+$(obj)/vmlinuz: $(obj)/$(payload-y) FORCE
+	+$(call if_changed,$(zboot-method-y))
+
+$(obj)/vmlinuz.%: $(obj)/vmlinux.% FORCE
 	+$(call if_changed,$(zboot-method-y))
 
 # subtract two vmlinux symbol values to obtain a relative offset or size
@@ -20,8 +55,18 @@ vmlinux_sym_diff = $(shell $(NM) -n $(objtree)/vmlinux |\
 			NR == 2 { print "obase=16; ibase=16; " toupper($$1) "-" a }' |\
 		   bc)
 
+OBJCOPYFLAGS_gzdata := -I binary -O $(EFI_ZBOOT_BFD_TARGET) $(EFI_ZBOOT_OBJCOPY_FLAGS)
+
+OBJCOPYFLAGS_vmlinuz.head.o := $(OBJCOPYFLAGS_gzdata) \
+			       --rename-section .data=.gzdata.head,load,alloc,readonly,contents
+OBJCOPYFLAGS_vmlinuz.tail.o := $(OBJCOPYFLAGS_gzdata) \
+			       --rename-section .data=.gzdata.tail,load,alloc,readonly,contents
+
+$(obj)/vmlinuz.%.o: $(obj)/vmlinuz.% FORCE
+	$(call if_changed,objcopy)
+
 # avoid eager evaluation to prevent references to non-existent build artifacts
-OBJCOPYFLAGS_vmlinuz.o = -I binary -O $(EFI_ZBOOT_BFD_TARGET) $(EFI_ZBOOT_OBJCOPY_FLAGS) \
+OBJCOPYFLAGS_vmlinuz.o = $(OBJCOPYFLAGS_gzdata) \
 			 --rename-section .data=.gzdata,load,alloc,readonly,contents \
 			 --add-symbol efistub_image_info_offset=0x$(call vmlinux_sym_diff,_text,__efistub_efistub_image_info) \
 			 --add-symbol zboot_load_size=0x$(call vmlinux_sym_diff,_text,_end)
@@ -44,15 +89,20 @@ ifneq ($(CONFIG_EFI_SBAT_FILE),)
 $(obj)/zboot-header.o: $(CONFIG_EFI_SBAT_FILE)
 endif
 
+zboot-elf-objs-$(CONFIG_EFI_ZBOOT_ELF) := $(obj)/vmlinuz.head.o $(obj)/vmlinuz.tail.o
+
 ZBOOT_DEPS := $(obj)/zboot-header.o $(objtree)/drivers/firmware/efi/libstub/lib.a
 
 LDFLAGS_vmlinuz.efi.elf := -T $(srctree)/drivers/firmware/efi/libstub/zboot.lds \
 			   --gc-sections
-$(obj)/vmlinuz.efi.elf: $(obj)/vmlinuz.o $(ZBOOT_DEPS) FORCE
+$(obj)/vmlinuz.efi.elf: $(obj)/vmlinuz.o $(zboot-elf-objs-y) $(ZBOOT_DEPS) FORCE
 	$(call if_changed,ld)
 
 OBJCOPYFLAGS_vmlinuz.efi := -O binary
 $(obj)/vmlinuz.efi: $(obj)/vmlinuz.efi.elf FORCE
 	$(call if_changed,objcopy)
 
-targets += zboot-header.o vmlinuz vmlinuz.o vmlinuz.efi.elf vmlinuz.efi
+targets += zboot-header.o vmlinux vmlinuz vmlinuz.o \
+	   vmlinux.head vmlinux.body vmlinux.tail \
+	   vmlinuz.head vmlinuz.tail vmlinuz.head.o vmlinuz.tail.o \
+	   vmlinuz.efi.elf vmlinuz.efi
