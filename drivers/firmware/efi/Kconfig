@@ -85,6 +85,17 @@ config EFI_ZBOOT
 	  provided that the loader implements the decompression algorithm.
 	  (The compression algorithm used is described in the zboot header)
 
+config EFI_ZBOOT_ELF
+	bool "Use vmlinux ELF image as EFI zboot payload"
+	depends on EFI_ZBOOT && ARM64
+	help
+	  Embed the stripped vmlinux ELF image in the EFI zboot wrapper in
+	  addition to exposing the flat binary kernel payload. The standard
+	  zboot payload_offset and payload_size fields continue to describe
+	  the flat binary image for compatibility with existing "zimg"
+	  loaders, while ELF-aware loaders can use elf_offset and elf_size
+	  in the zboot header to locate the compressed ELF image.
+
 config EFI_ARMSTUB_DTB_LOADER
 	bool "Enable the DTB loader"
 	depends on EFI_GENERIC_STUB && !RISCV && !LOONGARCH

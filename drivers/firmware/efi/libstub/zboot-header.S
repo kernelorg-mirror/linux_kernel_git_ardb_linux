@@ -24,6 +24,11 @@ __efistub_efi_zboot_header:
 	.long		zboot_load_size, 0x0			// load size
 #endif
 	.asciz		COMP_TYPE				// compression type
+	.org		.Ldoshdr + 0x20
+#ifdef CONFIG_EFI_ZBOOT_ELF
+	.long		__efistub__elfdata_start - .Ldoshdr	// ELF offset
+	.long		__efistub__elfdata_size			// ELF size
+#endif
 	.org		.Ldoshdr + 0x38
 	.long		LINUX_PE_MAGIC
 	.long		.Lpehdr - .Ldoshdr			// PE header offset

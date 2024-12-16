@@ -13,9 +13,13 @@ SECTIONS
 	}
 
 	.rodata : ALIGN(8) {
+		__efistub__elfdata_start = .;
+		KEEP(*(.gzdata.head))
 		__efistub__gzdata_start = .;
 		KEEP(*(.gzdata))
 		__efistub__gzdata_end = .;
+		KEEP(*(.gzdata.tail))
+		__efistub__elfdata_end = .;
 		*(.rodata* .init.rodata* .srodata*)
 
 		. = ALIGN(8);
@@ -56,6 +60,8 @@ SECTIONS
 
 PROVIDE(__efistub__gzdata_size =
 		ABSOLUTE(__efistub__gzdata_end - __efistub__gzdata_start));
+PROVIDE(__efistub__elfdata_size =
+		ABSOLUTE(__efistub__elfdata_end - __efistub__elfdata_start));
 
 PROVIDE(__data_rawsize = ABSOLUTE(_edata - _data));
 PROVIDE(__data_size = ABSOLUTE(_end - _data));
