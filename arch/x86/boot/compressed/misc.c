@@ -278,7 +278,55 @@ static inline void handle_relocations(void *output, unsigned long output_len,
 { }
 #endif
 
-static size_t parse_elf(void *output)
+#ifdef CONFIG_X86_64
+static void handle_dynamic(const Elf64_Dyn *dyn, Elf64_Off p2v_offset,
+			   u64 va_shift)
+{
+	u64 *relr = NULL, *place = NULL;
+	const Elf64_Rela *rela = NULL;
+	size_t relrsize = 0;
+	size_t relasize = 0;
+
+	for (auto d = dyn; d->d_tag != DT_NULL; d++) {
+		switch (d->d_tag) {
+		case DT_RELA:
+			rela = (void *)(d->d_un.d_ptr + p2v_offset);
+			break;
+		case DT_RELASZ:
+			relasize = d->d_un.d_val;
+			break;
+		case DT_RELR:
+			relr = (void *)(d->d_un.d_ptr + p2v_offset);
+			break;
+		case DT_RELRSZ:
+			relrsize = d->d_un.d_val;
+			break;
+		}
+	}
+
+	for (size_t i = 0; i < relasize / sizeof(*rela); i++) {
+		if (ELF64_R_TYPE(rela[i].r_info) != R_X86_64_RELATIVE)
+			continue;
+
+		place = (u64 *)(rela[i].r_offset + p2v_offset);
+		*place += va_shift;
+	}
+
+	for (size_t i = 0; i < relrsize / sizeof(u64); i++) {
+		if ((relr[i] & 1) == 0) {
+			place = (u64 *)(relr[i] + p2v_offset);
+			*place++ += va_shift;
+			continue;
+		}
+
+		for (unsigned long r = relr[i] >> 1; r; r &= r - 1)
+			place[__ffs(r)] += va_shift;
+		place += 63;
+	}
+}
+#endif
+
+static size_t parse_elf(void *output, u64 va_shift)
 {
 #ifdef CONFIG_X86_64
 	Elf64_Ehdr ehdr;
@@ -286,6 +334,10 @@ static size_t parse_elf(void *output)
 #else
 	Elf32_Ehdr ehdr;
 	Elf32_Phdr *phdrs, *phdr;
+#endif
+#ifdef CONFIG_X86_64
+	const Elf64_Dyn *dyn = NULL;
+	Elf64_Off p2v_offset = 0;
 #endif
 	void *dest;
 	int i;
@@ -322,9 +374,20 @@ static size_t parse_elf(void *output)
 #endif
 			memmove(dest, output + phdr->p_offset, phdr->p_filesz);
 			break;
+#ifdef CONFIG_X86_64
+		case PT_DYNAMIC:
+			dyn = output + phdr->p_paddr - LOAD_PHYSICAL_ADDR;
+			p2v_offset = (Elf64_Off)dyn - phdr->p_vaddr;
+			break;
+#endif
 		default: /* Ignore other PT_* */ break;
 		}
 	}
+
+#ifdef CONFIG_X86_64
+	if (dyn && va_shift)
+		handle_dynamic(dyn, p2v_offset, va_shift);
+#endif
 
 	free(phdrs);
 
@@ -355,7 +418,7 @@ unsigned long decompress_kernel(unsigned char *outbuf, unsigned long virt_addr,
 			 NULL, error) < 0)
 		return ULONG_MAX;
 
-	entry = parse_elf(outbuf);
+	entry = parse_elf(outbuf, virt_addr - LOAD_PHYSICAL_ADDR);
 	handle_relocations(outbuf, output_len, virt_addr);
 
 	return entry;
