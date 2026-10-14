@@ -843,6 +843,10 @@ static int kexec_calculate_store_digests(struct kimage *image)
 	if (!IS_ENABLED(CONFIG_ARCH_SUPPORTS_KEXEC_PURGATORY))
 		return 0;
 
+	/* Nothing to do if the image loader did not load a purgatory */
+	if (!pi->ehdr)
+		return 0;
+
 	zero_buf = __va(page_to_pfn(ZERO_PAGE(0)) << PAGE_SHIFT);
 	zero_buf_sz = PAGE_SIZE;
 
