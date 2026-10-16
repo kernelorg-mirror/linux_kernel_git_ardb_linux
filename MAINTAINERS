@@ -9808,6 +9808,22 @@ S:	Maintained
 T:	git git://git.kernel.org/pub/scm/linux/kernel/git/tiwai/sound.git
 F:	sound/usb/misc/ua101.c
 
+EFI KEXEC LOADER
+M:	Ard Biesheuvel <ardb@kernel.org>
+L:	linux-efi@vger.kernel.org
+L:	kexec@lists.infradead.org
+L:	rust-for-linux@vger.kernel.org
+S:	Maintained
+T:	git git://git.kernel.org/pub/scm/linux/kernel/git/efi/efi.git
+F:	arch/*/include/asm/kexec_efi.h
+F:	arch/*/kernel/kexec_efi.c
+F:	arch/*/kernel/kexec_efi_entry.S
+F:	drivers/firmware/efi/kexec_efi_loader.c
+F:	include/linux/kexec_efi.h
+F:	rust/alloc_shim.rs
+F:	rust/efiloader/
+F:	rust/kexec_efi_glue.rs
+
 EFI TEST DRIVER
 M:	Ivan Hu <ivan.hu@canonical.com>
 M:	Ard Biesheuvel <ardb@kernel.org>
