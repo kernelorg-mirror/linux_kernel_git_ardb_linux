@@ -1742,6 +1742,11 @@ config ARCH_SELECTS_KEXEC_FILE
 	depends on KEXEC_FILE
 	select HAVE_IMA_KEXEC if IMA
 
+# EFI images are declined while the shadow call stack is in use, which is
+# always the case unless it is enabled dynamically.
+config ARCH_SUPPORTS_KEXEC_EFI_STUB
+	def_bool !SHADOW_CALL_STACK || DYNAMIC_SCS
+
 config ARCH_SUPPORTS_KEXEC_SIG
 	def_bool y
 
