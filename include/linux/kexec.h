@@ -535,8 +535,10 @@ static inline bool kexec_is_in_progress(void) { return false; }
 
 #ifdef CONFIG_KEXEC_SIG
 void set_kexec_sig_enforced(void);
+bool kexec_sig_enforced(void);
 #else
 static inline void set_kexec_sig_enforced(void) {}
+static inline bool kexec_sig_enforced(void) { return false; }
 #endif
 
 #endif /* !defined(__ASSEBMLY__) */

@@ -37,6 +37,11 @@ void set_kexec_sig_enforced(void)
 {
 	sig_enforce = true;
 }
+
+bool kexec_sig_enforced(void)
+{
+	return sig_enforce;
+}
 #endif
 
 #ifdef CONFIG_IMA_KEXEC
