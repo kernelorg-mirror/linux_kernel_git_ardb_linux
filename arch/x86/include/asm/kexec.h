@@ -164,6 +164,9 @@ struct kimage_arch {
 	pud_t *pud;
 	pmd_t *pmd;
 	pte_t *pte;
+#ifdef CONFIG_KEXEC_EFI_STUB
+	void *efi;	/* struct kexec_efi_data */
+#endif
 };
 #endif /* CONFIG_X86_32 */
 

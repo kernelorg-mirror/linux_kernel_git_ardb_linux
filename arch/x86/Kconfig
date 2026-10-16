@@ -1954,6 +1954,9 @@ config ARCH_SUPPORTS_KEXEC
 config ARCH_SUPPORTS_KEXEC_FILE
 	def_bool X86_64
 
+config ARCH_SUPPORTS_KEXEC_EFI_STUB
+	def_bool X86_64
+
 config ARCH_SELECTS_KEXEC_FILE
 	def_bool y
 	depends on KEXEC_FILE

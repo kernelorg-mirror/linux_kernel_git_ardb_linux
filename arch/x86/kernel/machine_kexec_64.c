@@ -25,6 +25,7 @@
 #include <asm/io_apic.h>
 #include <asm/debugreg.h>
 #include <asm/kexec-bzimage64.h>
+#include <asm/kexec_efi.h>
 #include <asm/setup.h>
 #include <asm/set_memory.h>
 #include <asm/cpu.h>
@@ -92,6 +93,9 @@ static int map_mmio_serial(struct x86_mapping_info *info, pgd_t *level4p)
 
 #ifdef CONFIG_KEXEC_FILE
 const struct kexec_file_ops * const kexec_file_loaders[] = {
+#ifdef CONFIG_KEXEC_EFI_STUB
+		&kexec_efi_ops,
+#endif
 		&kexec_bzImage64_ops,
 		NULL
 };
@@ -375,6 +379,9 @@ void machine_kexec_cleanup(struct kimage *image)
 	set_memory_rw((unsigned long)control_page, 1);
 
 	free_transition_pgtable(image);
+#ifdef CONFIG_KEXEC_EFI_STUB
+	kexec_efi_free_image(image);
+#endif
 }
 
 /*
