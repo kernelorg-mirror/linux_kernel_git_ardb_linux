@@ -756,6 +756,24 @@ $(obj)/zerocopy.o: private rustc_target_flags = $(zerocopy-flags)
 $(obj)/zerocopy.o: $(src)/zerocopy/src/lib.rs $(obj)/compiler_builtins.o FORCE
 	+$(call if_changed_rule,rustc_library)
 
+$(obj)/alloc.o: private skip_clippy = 1
+$(obj)/alloc.o: private skip_gendwarfksyms = 1
+$(obj)/alloc.o: private skip_flags = $(core-skip_flags)
+$(obj)/alloc.o: private rustc_target_flags = --edition=$(core-edition) --cap-lints=allow
+$(obj)/alloc.o: $(RUST_LIB_SRC)/alloc/src/lib.rs $(obj)/compiler_builtins.o FORCE
+	+$(call if_changed_rule,rustc_library)
+
+$(obj)/alloc_shim.o: private skip_gendwarfksyms = 1
+$(obj)/alloc_shim.o: $(src)/alloc_shim.rs $(obj)/compiler_builtins.o FORCE
+	+$(call if_changed_rule,rustc_library)
+
+$(obj)/efiloader.o: private skip_clippy = 1
+$(obj)/efiloader.o: private skip_gendwarfksyms = 1
+$(obj)/efiloader.o: private skip_flags = --edition=2021
+$(obj)/efiloader.o: private rustc_target_flags = --edition=2024 --cap-lints=allow --extern alloc
+$(obj)/efiloader.o: $(src)/efiloader/lib.rs $(obj)/alloc.o FORCE
+	+$(call if_changed_rule,rustc_library)
+
 $(obj)/pin_init.o: private skip_gendwarfksyms = 1
 $(obj)/pin_init.o: private rustc_target_flags = $(pin_init-flags)
 $(obj)/pin_init.o: $(src)/pin-init/src/lib.rs $(obj)/compiler_builtins.o \
