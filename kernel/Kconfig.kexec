@@ -86,6 +86,53 @@ config KEXEC_BZIMAGE_VERIFY_SIG
 	help
 	  Enable bzImage signature verification support.
 
+# The EFI image's memory, including the stack it runs on, is identity mapped,
+# i.e., it lives in the lower half of the address space, for which the generic
+# and software tag-based KASAN modes cannot provide shadow memory. Yet, it is
+# accessed by efiloader, and by other kernel code running on the image's stack:
+# the boot services that the image calls, and the handlers of exceptions taken
+# while it runs. The hardware tag-based mode does not check these accesses.
+#
+# The efiloader heap is allocated from with preemption disabled, which is not
+# permitted on PREEMPT_RT.
+config KEXEC_EFI_STUB
+	bool "Enter kexec'd kernels via their EFI stub"
+	depends on ARCH_SUPPORTS_KEXEC_EFI_STUB
+	depends on KEXEC_FILE && EFI && RUST
+	depends on CONTIG_ALLOC
+	depends on !KASAN_GENERIC && !KASAN_SW_TAGS
+	depends on !PREEMPT_RT
+	help
+	  Use a minimal implementation of the EFI boot services, provided by
+	  the efiloader Rust crate, to load EFI executables via kexec_file_load(),
+	  rather than jumping straight to the kernel's raw entry point. This
+	  permits EFI zboot compressed kernels, unified kernel images (UKIs)
+	  and other EFI executables to be loaded via kexec, and ensures that
+	  the incoming kernel is booted in the same way as on a cold boot,
+	  i.e., via its EFI stub.
+
+	  The EFI executable runs at load time, with interrupts enabled but
+	  with preemption disabled, until it calls the ExitBootServices() boot
+	  service, and is resumed at that point when the kexec is performed.
+	  This requires a large physically contiguous memory allocation at
+	  load time. Only EFI executables that are marked as NX compatible in
+	  their PE/COFF header are supported.
+
+	  On x86, this is experimental, and the firmware's runtime services
+	  are not available to the incoming kernel.
+
+	  If unsure, say N.
+
+config KEXEC_EFI_LOADER
+	tristate "EFI boot services implementation for kexec"
+	depends on KEXEC_EFI_STUB
+	default KEXEC_EFI_STUB
+	help
+	  The EFI boot services implementation (the efiloader Rust crate) that
+	  KEXEC_EFI_STUB uses to run EFI images when they are loaded via
+	  kexec_file_load(). It is only needed while an image is loaded, and
+	  is loaded on demand if built as a module.
+
 config KEXEC_JUMP
 	bool "kexec jump"
 	depends on ARCH_SUPPORTS_KEXEC_JUMP

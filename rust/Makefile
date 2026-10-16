@@ -11,6 +11,18 @@ always-$(CONFIG_RUST) += exports_core_generated.h
 
 obj-$(CONFIG_RUST) += zerocopy.o
 
+# The kexec loader for EFI images: the efiloader crate, the subset of the
+# standard library it relies on along with its allocator shim, and the glue
+# between the two, which may be built as a module, given that it is only
+# needed while an image is loaded.
+# Nothing else depends on it, so leave it out when this directory is built
+# from the 'prepare' target, which doesn't cater for modules.
+ifdef need-modorder
+obj-$(CONFIG_KEXEC_EFI_LOADER) += kexec_efi.o
+endif
+kexec_efi-y := alloc.o alloc_shim.o efiloader.o kexec_efi_glue.o
+RUSTFLAGS_kexec_efi_glue.o := --extern efiloader --extern alloc
+
 ifdef CONFIG_RUST_INLINE_HELPERS
 always-$(CONFIG_RUST) += helpers/helpers.bc helpers/helpers_module.bc
 else
@@ -773,6 +785,8 @@ $(obj)/efiloader.o: private skip_flags = --edition=2021
 $(obj)/efiloader.o: private rustc_target_flags = --edition=2024 --cap-lints=allow --extern alloc
 $(obj)/efiloader.o: $(src)/efiloader/lib.rs $(obj)/alloc.o FORCE
 	+$(call if_changed_rule,rustc_library)
+
+$(obj)/kexec_efi_glue.o: $(obj)/efiloader.o $(obj)/kernel.o
 
 $(obj)/pin_init.o: private skip_gendwarfksyms = 1
 $(obj)/pin_init.o: private rustc_target_flags = $(pin_init-flags)
