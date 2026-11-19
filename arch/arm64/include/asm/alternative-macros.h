@@ -3,6 +3,7 @@
 #define __ASM_ALTERNATIVE_MACROS_H
 
 #include <linux/const.h>
+#include <linux/fgkaslr_table.h>
 #include <vdso/bits.h>
 
 #include <asm/cpucaps.h>
@@ -13,6 +14,9 @@
  * macros below we must use we must use `(1 << ARM64_CB_SHIFT)`.
  */
 #define ARM64_CB_SHIFT	15
+
+/* sizeof(struct alt_instr), the sh_entsize of .altinstructions */
+#define ALTINSTR_ENTRY_SIZE	12
 #define ARM64_CB_BIT	BIT(ARM64_CB_SHIFT)
 
 #if ARM64_NCAPS >= ARM64_CB_BIT
@@ -57,7 +61,7 @@
 	"661:\n\t"							\
 	oldinstr "\n"							\
 	"662:\n"							\
-	".pushsection .altinstructions,\"a\"\n"				\
+	FGKASLR_PUSHSECTION(.altinstructions, ALTINSTR_ENTRY_SIZE)	\
 	ALTINSTR_ENTRY(cpucap)						\
 	".popsection\n"							\
 	".subsection 1\n"						\
@@ -72,7 +76,7 @@
 	"661:\n\t"							\
 	oldinstr "\n"							\
 	"662:\n"							\
-	".pushsection .altinstructions,\"a\"\n"				\
+	FGKASLR_PUSHSECTION(.altinstructions, ALTINSTR_ENTRY_SIZE)	\
 	ALTINSTR_ENTRY_CB(cpucap, cb)					\
 	".popsection\n"							\
 	"663:\n\t"							\
@@ -97,7 +101,7 @@
 
 .macro alternative_insn insn1, insn2, cap
 661:	\insn1
-662:	.pushsection .altinstructions, "a"
+662:	FGKASLR_PUSHSECTION(.altinstructions, ALTINSTR_ENTRY_SIZE)
 	altinstruction_entry 661b, 663f, \cap, 662b-661b, 664f-663f
 	.popsection
 	.subsection 1
@@ -131,7 +135,7 @@
  */
 .macro alternative_if_not cap
 	.set .Lasm_alt_mode, 0
-	.pushsection .altinstructions, "a"
+	FGKASLR_PUSHSECTION(.altinstructions, ALTINSTR_ENTRY_SIZE)
 	altinstruction_entry 661f, 663f, \cap, 662f-661f, 664f-663f
 	.popsection
 661:
@@ -139,7 +143,7 @@
 
 .macro alternative_if cap
 	.set .Lasm_alt_mode, 1
-	.pushsection .altinstructions, "a"
+	FGKASLR_PUSHSECTION(.altinstructions, ALTINSTR_ENTRY_SIZE)
 	altinstruction_entry 663f, 661f, \cap, 664f-663f, 662f-661f
 	.popsection
 	.subsection 1
@@ -149,7 +153,7 @@
 
 .macro alternative_cb cap, cb
 	.set .Lasm_alt_mode, 0
-	.pushsection .altinstructions, "a"
+	FGKASLR_PUSHSECTION(.altinstructions, ALTINSTR_ENTRY_SIZE)
 	altinstruction_entry 661f, \cb, (1 << ARM64_CB_SHIFT) | \cap, 662f-661f, 0
 	.popsection
 661:

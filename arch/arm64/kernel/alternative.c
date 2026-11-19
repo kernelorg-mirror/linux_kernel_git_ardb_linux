@@ -229,6 +229,8 @@ static const struct alt_region kernel_alternatives __initconst = {
 	.end	= (struct alt_instr *)__alt_instructions_end,
 };
 
+static_assert(sizeof(struct alt_instr) == ALTINSTR_ENTRY_SIZE);
+
 /*
  * We might be patching the stop_machine state machine, so implement a
  * really simple polling protocol here.
