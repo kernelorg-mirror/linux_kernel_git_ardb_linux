@@ -512,7 +512,19 @@ pref_address:		.quad LOAD_PHYSICAL_ADDR	# preferred load addr
 # define ZO_z_min_extract_offset ((ZO_z_extract_offset + 4095) & ~4095)
 #endif
 
-#define ZO_INIT_SIZE	(ZO__end - ZO_startup_32 + ZO_z_min_extract_offset)
+/*
+ * The FG-KASLR scratch memory follows the decompressed image (misc.c). The
+ * extract offset only leaves the decompression margin between the image and
+ * the copied ZO, so make room for the scratch too.
+ */
+#ifdef CONFIG_FGKASLR
+# define ZO_FGKASLR_SCRATCH	ZO_z_fgkaslr_scratch_size
+#else
+# define ZO_FGKASLR_SCRATCH	0
+#endif
+
+#define ZO_INIT_SIZE	(ZO__end - ZO_startup_32 + ZO_z_min_extract_offset + \
+			 ZO_FGKASLR_SCRATCH)
 
 #define VO_INIT_SIZE	(VO__end - VO__text)
 #if ZO_INIT_SIZE > VO_INIT_SIZE

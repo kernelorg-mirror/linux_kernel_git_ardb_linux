@@ -407,6 +407,7 @@ extern unsigned int input_len, output_len;
 unsigned long decompress_kernel(unsigned char *outbuf, unsigned long virt_addr,
 				void (*error)(char *x))
 {
+	u64 t_start = IS_ENABLED(CONFIG_FGKASLR) ? fgkaslr_tsc() : 0;
 	unsigned long entry;
 
 	if (!free_mem_ptr) {
@@ -416,6 +417,11 @@ unsigned long decompress_kernel(unsigned char *outbuf, unsigned long virt_addr,
 
 	if (__decompress(input_data, input_len, NULL, NULL, outbuf, output_len,
 			 NULL, error) < 0)
+		return ULONG_MAX;
+
+	/* Permute the text in the file image, before the segments move. */
+	if (IS_ENABLED(CONFIG_FGKASLR) &&
+	    fgkaslr_apply(outbuf, output_len, t_start, error))
 		return ULONG_MAX;
 
 	entry = parse_elf(outbuf, virt_addr - LOAD_PHYSICAL_ADDR);
@@ -448,6 +454,17 @@ static void early_sev_detect(void)
 	 */
 	if (sev_status & MSR_AMD64_SEV_ES_ENABLED)
 		lines = cols = 0;
+}
+
+/* FG-KASLR report: the summary is a verbose boot message, warnings are not */
+static void fgkaslr_info(const char *s)
+{
+	debug_putstr(s);
+}
+
+static void fgkaslr_warn(const char *s)
+{
+	error_putstr(s);
 }
 
 /*
@@ -533,6 +550,13 @@ asmlinkage __visible void *extract_kernel(void *rmode, unsigned char *output)
 	 * and doesn't include any reserved areas.
 	 */
 	needed_size = max_t(unsigned long, output_len, kernel_total_size);
+	/*
+	 * FG-KASLR needs scratch memory, which follows the decompressed image.
+	 * INIT_SIZE (header.S) has room for it at the default location.
+	 */
+	if (IS_ENABLED(CONFIG_FGKASLR))
+		needed_size = max(needed_size,
+				  ALIGN(output_len, PAGE_SIZE) + fgkaslr_scratch_size);
 #ifdef CONFIG_X86_64
 	needed_size = ALIGN(needed_size, MIN_KERNEL_ALIGN);
 #endif
@@ -581,9 +605,15 @@ asmlinkage __visible void *extract_kernel(void *rmode, unsigned char *output)
 		accept_memory(__pa(output), needed_size);
 	}
 
+	if (IS_ENABLED(CONFIG_FGKASLR))
+		fgkaslr_scratch = output + ALIGN(output_len, PAGE_SIZE);
+
 	entry_offset = decompress_kernel(output, virt_addr, error);
 
-	debug_putstr("done.\nBooting the kernel (entry_offset: 0x");
+	debug_putstr("done.\n");
+	if (IS_ENABLED(CONFIG_FGKASLR))
+		fgkaslr_report(fgkaslr_info, fgkaslr_warn);
+	debug_putstr("Booting the kernel (entry_offset: 0x");
 	debug_puthex(entry_offset);
 	debug_putstr(").\n");
 

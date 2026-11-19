@@ -95,6 +95,26 @@ extern const u16 trampoline_ljmp_imm_offset;
 
 void trampoline_32bit_src(void *trampoline, bool enable_5lvl);
 
+/* FG-KASLR (arch/x86/boot/compressed/fgkaslr.c) */
+#define FGKASLR_SEED_SIZE	32
+
+enum fgkaslr_seed_src {
+	FGKASLR_SEED_NONE,
+	FGKASLR_SEED_MIX,	/* kaslr_get_random_long() only */
+	FGKASLR_SEED_RDRAND,
+	FGKASLR_SEED_RDSEED,
+	FGKASLR_SEED_EFI,	/* EFI_RNG_PROTOCOL */
+	FGKASLR_SEED_CMDLINE,	/* fgkaslr_seed= */
+};
+
+extern u8 fgkaslr_seed[FGKASLR_SEED_SIZE];
+extern int fgkaslr_seed_src;
+extern void *fgkaslr_scratch;
+extern const unsigned long fgkaslr_scratch_size;
+
+void fgkaslr_seed_from_cpu(void);
+void fgkaslr_report(void (*info)(const char *), void (*warn)(const char *));
+
 #endif
 
 #endif /* _ASM_X86_BOOT_H */

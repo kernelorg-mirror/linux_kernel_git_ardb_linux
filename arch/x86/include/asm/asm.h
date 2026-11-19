@@ -131,12 +131,13 @@ static __always_inline __pure void *rip_rel_ptr(void *p)
 #endif
 
 # include <asm/extable_fixup_types.h>
+# include <linux/fgkaslr_table.h>
 
 /* Exception table entry */
 #ifdef __ASSEMBLER__
 
 # define _ASM_EXTABLE_TYPE(from, to, type)				\
-	.pushsection "__ex_table", "aM", @progbits, EXTABLE_SIZE ;	\
+	FGKASLR_PUSHSECTION_SORTED(__ex_table, EXTABLE_SIZE) ;	\
 	.balign 4 ;							\
 	.long (from) - . ;						\
 	.long (to) - . ;						\
@@ -183,8 +184,7 @@ static __always_inline __pure void *rip_rel_ptr(void *p)
 	".purgem extable_type_reg\n"
 
 # define _ASM_EXTABLE_TYPE(from, to, type)			\
-	" .pushsection __ex_table, \"aM\", @progbits, "		\
-		       __stringify(EXTABLE_SIZE) "\n"		\
+	FGKASLR_PUSHSECTION_SORTED(__ex_table, EXTABLE_SIZE)	\
 	" .balign 4\n"						\
 	" .long (" #from ") - .\n"				\
 	" .long (" #to ") - .\n"				\
@@ -192,8 +192,7 @@ static __always_inline __pure void *rip_rel_ptr(void *p)
 	" .popsection\n"
 
 # define _ASM_EXTABLE_TYPE_REG(from, to, type, reg)				\
-	" .pushsection __ex_table, \"aM\", @progbits, "				\
-		       __stringify(EXTABLE_SIZE) "\n"				\
+	FGKASLR_PUSHSECTION_SORTED(__ex_table, EXTABLE_SIZE)			\
 	" .balign 4\n"								\
 	" .long (" #from ") - .\n"						\
 	" .long (" #to ") - .\n"						\

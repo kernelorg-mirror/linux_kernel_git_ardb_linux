@@ -198,6 +198,11 @@ endif
 
         KBUILD_CFLAGS_KERNEL    += $(PIE_CFLAGS_KERNEL)
         KBUILD_RUSTFLAGS_KERNEL += $(pie-rustflags-y)
+
+        ifdef CONFIG_FGKASLR
+                KBUILD_CFLAGS_KERNEL    += -ffunction-sections
+                KBUILD_RUSTFLAGS_KERNEL += -Zfunction-sections=y
+        endif
 endif
 
 ifeq ($(CONFIG_STACKPROTECTOR),y)

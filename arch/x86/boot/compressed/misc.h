@@ -119,6 +119,11 @@ static inline void choose_random_location(unsigned long input,
 /* cpuflags.c */
 bool has_cpuflag(int flag);
 
+/* fgkaslr.c */
+u64 fgkaslr_tsc(void);
+int fgkaslr_apply(void *elf, unsigned long size, u64 t_start,
+		  void (*error)(char *x));
+
 #ifdef CONFIG_X86_64
 extern int set_page_decrypted(unsigned long address);
 extern int set_page_encrypted(unsigned long address);

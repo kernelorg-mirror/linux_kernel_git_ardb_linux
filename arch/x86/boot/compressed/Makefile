@@ -108,6 +108,22 @@ vmlinux-libs-$(CONFIG_EFI_STUB) += $(objtree)/drivers/firmware/efi/libstub/lib.a
 vmlinux-libs-$(CONFIG_X86_64)	+= $(objtree)/arch/x86/boot/startup/lib.a
 vmlinux-objs-$(CONFIG_EFI_SBAT) += $(obj)/sbat.o
 
+ifdef CONFIG_FGKASLR
+vmlinux-objs-y += $(obj)/fgkaslr.o $(obj)/libfgk.o
+CFLAGS_fgkaslr.o += -I$(srctree)/lib
+CFLAGS_libfgk.o  += -I$(srctree)/lib
+
+quiet_cmd_fgkaslr_scratch = FGKSIZE $@
+      cmd_fgkaslr_scratch = size=$$(scripts/fgkaslr/fgkaslr-apply --scratch-size $<) && \
+			    echo "\#define FGKASLR_SCRATCH_SIZE $$size" > $@
+
+targets += fgkaslr-scratch.h
+$(obj)/fgkaslr-scratch.h: vmlinux scripts/fgkaslr/fgkaslr-apply FORCE
+	$(call if_changed,fgkaslr_scratch)
+
+$(obj)/fgkaslr.o: $(obj)/fgkaslr-scratch.h
+endif
+
 ifdef CONFIG_EFI_SBAT
 $(obj)/sbat.o: $(CONFIG_EFI_SBAT_FILE)
 AFLAGS_sbat.o += -I $(srctree)

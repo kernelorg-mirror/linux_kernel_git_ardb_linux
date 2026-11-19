@@ -815,6 +815,44 @@ static void error(char *str)
 	efi_warn("Decompression failed: %s\n", str);
 }
 
+static void efi_fgkaslr_info(const char *str)
+{
+	efi_info("%s", str);
+}
+
+static void efi_fgkaslr_warn(const char *str)
+{
+	efi_warn("%s", str);
+}
+
+/*
+ * Seed and scratch memory for the FG-KASLR text permutation, which
+ * decompress_kernel() applies if KASLR is enabled.
+ */
+static void efi_fgkaslr_prepare(void)
+{
+	unsigned long addr;
+	efi_status_t status;
+
+	status = efi_get_random_bytes(FGKASLR_SEED_SIZE, fgkaslr_seed);
+	if (status == EFI_SUCCESS)
+		fgkaslr_seed_src = FGKASLR_SEED_EFI;
+	else
+		fgkaslr_seed_from_cpu();
+
+	status = efi_allocate_pages(fgkaslr_scratch_size, &addr, ULONG_MAX);
+	if (status == EFI_SUCCESS)
+		fgkaslr_scratch = (void *)addr;
+}
+
+static void efi_fgkaslr_done(void)
+{
+	if (fgkaslr_scratch)
+		efi_free(fgkaslr_scratch_size, (unsigned long)fgkaslr_scratch);
+	fgkaslr_scratch = NULL;
+	fgkaslr_report(efi_fgkaslr_info, efi_fgkaslr_warn);
+}
+
 static const char *cmdline_memmap_override;
 
 static efi_status_t parse_options(const char *cmdline)
@@ -885,7 +923,15 @@ static efi_status_t efi_decompress_kernel(unsigned long *kernel_entry,
 	if (status != EFI_SUCCESS)
 		return status;
 
+	if (IS_ENABLED(CONFIG_FGKASLR) &&
+	    (boot_params->hdr.loadflags & KASLR_FLAG))
+		efi_fgkaslr_prepare();
+
 	entry = decompress_kernel((void *)addr, virt_addr, error);
+
+	if (IS_ENABLED(CONFIG_FGKASLR))
+		efi_fgkaslr_done();
+
 	if (entry == ULONG_MAX) {
 		efi_free(alloc_size, addr);
 		return EFI_LOAD_ERROR;

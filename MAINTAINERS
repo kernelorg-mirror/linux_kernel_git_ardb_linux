@@ -10402,6 +10402,8 @@ F:	include/linux/backing-file.h
 FINE-GRAINED KASLR (FG-KASLR)
 M:	Ard Biesheuvel <ardb@kernel.org>
 S:	Maintained
+F:	arch/x86/boot/compressed/fgkaslr.c
+F:	arch/x86/boot/compressed/libfgk.c
 F:	include/linux/fgkaslr.h
 F:	include/linux/fgkaslr_elf.h
 F:	kernel/fgkaslr.c

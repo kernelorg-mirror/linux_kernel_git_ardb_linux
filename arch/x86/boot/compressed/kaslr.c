@@ -876,6 +876,10 @@ void choose_random_location(unsigned long input,
 
 	boot_params_ptr->hdr.loadflags |= KASLR_FLAG;
 
+	/* Seed of the FG-KASLR text permutation, see fgkaslr.c */
+	if (IS_ENABLED(CONFIG_FGKASLR))
+		fgkaslr_seed_from_cpu();
+
 	if (IS_ENABLED(CONFIG_X86_32))
 		mem_limit = KERNEL_IMAGE_SIZE;
 	else
