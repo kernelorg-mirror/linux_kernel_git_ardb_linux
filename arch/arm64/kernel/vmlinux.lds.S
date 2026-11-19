@@ -78,6 +78,7 @@
 #define SBSS_ALIGN			0
 #endif
 
+#define EMITS_PT_NOTE
 #define RO_EXCEPTION_TABLE_ALIGN	4
 #define RUNTIME_DISCARD_EXIT
 
@@ -171,6 +172,11 @@ PECOFF_FILE_ALIGNMENT = 0x200;
 #define PECOFF_EDATA_PADDING
 #endif
 
+PHDRS {
+	text PT_LOAD FLAGS(7);	/* RWX */
+	note PT_NOTE FLAGS(0);	/* ___ */
+}
+
 SECTIONS
 {
 	/*
@@ -191,7 +197,7 @@ SECTIONS
 	.head.text : {
 		_text = .;
 		HEAD_TEXT
-	}
+	} :text
 	.text : ALIGN(SEGMENT_ALIGN) {	/* Real text segment		*/
 		_stext = .;		/* Text and read-only data	*/
 			IRQENTRY_TEXT
@@ -279,11 +285,11 @@ SECTIONS
 	__inittext_end = .;
 	__initdata_begin = .;
 
-	__pi_init_idmap_pg_dir = .;
-	. += INIT_IDMAP_DIR_SIZE;
-	__pi_init_idmap_pg_end = .;
-
 	.init.data : {
+		__pi_init_idmap_pg_dir = .;
+		. += INIT_IDMAP_DIR_SIZE;
+		__pi_init_idmap_pg_end = .;
+
 		INIT_DATA
 		INIT_SETUP(16)
 		INIT_CALLS
@@ -363,19 +369,19 @@ SECTIONS
 	/* page table BSS starts here - preceding data/BSS is omitted from the linear map */
 	.pgtbl : ALIGN(PAGE_SIZE) {
 		*(.bss..pgtbl)
+
+		. = ALIGN(PAGE_SIZE);
+		__pi_init_pg_dir = .;
+		. += INIT_DIR_SIZE;
+		__pi_init_pg_end = .;
+		/* end of zero-init region */
+
+		. += SZ_4K;		/* stack for the early C runtime */
+		early_init_stack = .;
+
+		. = ALIGN(SEGMENT_ALIGN);
 	}
 	ASSERT(ADDR(.pgtbl) == __bss_stop, ".pgtbl must follow BSS")
-
-	. = ALIGN(PAGE_SIZE);
-	__pi_init_pg_dir = .;
-	. += INIT_DIR_SIZE;
-	__pi_init_pg_end = .;
-	/* end of zero-init region */
-
-	. += SZ_4K;		/* stack for the early C runtime */
-	early_init_stack = .;
-
-	. = ALIGN(SEGMENT_ALIGN);
 	__pecoff_data_size = ABSOLUTE(. - __initdata_begin);
 	_end = .;
 	__pi__end = .;
