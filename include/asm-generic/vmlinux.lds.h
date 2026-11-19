@@ -503,11 +503,13 @@
 		*(KALLSYMS_EXIT(offsets) .kallsyms_offsets*)		\
 		kallsyms_lds_offset = ABSOLUTE(. - kallsyms_offsets);	\
 		KEEP(*(.kallsyms_lds_offsets))				\
+		kallsyms_offsets_end = .;				\
 	}								\
 	.kallsyms_names : AT(ADDR(.kallsyms_names) - LOAD_OFFSET) {	\
 		kallsyms_names = .;					\
 		*(KALLSYMS_EXIT(names) .kallsyms_names*)		\
 		KEEP(*(.kallsyms_lds_names))				\
+		kallsyms_names_end = .;					\
 	}								\
 	. = ALIGN(4);							\
 	.kallsyms_tokens : AT(ADDR(.kallsyms_tokens) - LOAD_OFFSET) {	\
@@ -522,8 +524,10 @@
 		LONG(KALLSYMS_NR_SYMS)					\
 		kallsyms_markers = .;					\
 		. += (KALLSYMS_NR_SYMS + 255) / 256 * 4;		\
+		kallsyms_markers_end = .;				\
 		kallsyms_seqs_of_names = .;				\
 		. += KALLSYMS_NR_SYMS * 3;				\
+		kallsyms_seqs_of_names_end = .;				\
 	}
 #else
 #define KALLSYMS_TABLES

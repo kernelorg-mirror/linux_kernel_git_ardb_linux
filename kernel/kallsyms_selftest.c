@@ -254,6 +254,44 @@ static void test_perf_kallsyms_on_each_match_symbol(void)
 	pr_info("kallsyms_on_each_match_symbol() traverse all: %lld ns\n", t1 - t0);
 }
 
+/*
+ * With CONFIG_FGKASLR, kernel text is permuted in 4 KiB chunks after linking.
+ * That changes the address order of duplicate symbol names in different
+ * chunks, which kallsyms_on_each_symbol() follows, while the name index
+ * behind kallsyms_on_each_match_symbol() keeps their canonical link-time
+ * order so that e.g. livepatch sympos stays stable. Compare the visited
+ * addresses as a multiset when FG-KASLR is enabled; kallsyms_lookup_name()
+ * still matches the first name-index entry unconditionally.
+ */
+static bool same_traversal(const struct test_stat *a, const struct test_stat *b)
+{
+	u64 used = 0;
+	int i, j;
+
+	if (!IS_ENABLED(CONFIG_FGKASLR))
+		return a->addr == b->addr && a->real_cnt == b->real_cnt &&
+		       !memcmp(a->addrs, b->addrs,
+			       a->save_cnt * sizeof(a->addrs[0]));
+
+	BUILD_BUG_ON(MAX_NUM_OF_RECORDS > 64);
+	if (a->real_cnt != b->real_cnt || a->save_cnt != b->save_cnt)
+		return false;
+	/* Only the first visits were recorded: they need not be the same. */
+	if (a->real_cnt > MAX_NUM_OF_RECORDS)
+		return true;
+	for (i = 0; i < a->save_cnt; i++) {
+		for (j = 0; j < b->save_cnt; j++) {
+			if (!(used & BIT_ULL(j)) && b->addrs[j] == a->addrs[i]) {
+				used |= BIT_ULL(j);
+				break;
+			}
+		}
+		if (j == b->save_cnt)
+			return false;
+	}
+	return true;
+}
+
 static int test_kallsyms_basic_function(void)
 {
 	int i, j, ret;
@@ -344,10 +382,7 @@ static int test_kallsyms_basic_function(void)
 			 * kallsyms_on_each_symbol() and kallsyms_on_each_match_symbol()
 			 * need to get the same traversal result.
 			 */
-			if (stat->addr != stat2->addr ||
-			    stat->real_cnt != stat2->real_cnt ||
-			    memcmp(stat->addrs, stat2->addrs,
-				   stat->save_cnt * sizeof(stat->addrs[0]))) {
+			if (!same_traversal(stat, stat2)) {
 				pr_info("%s: mismatch between kallsyms_on_each_symbol() and kallsyms_on_each_match_symbol()\n",
 					namebuf);
 				goto failed;
