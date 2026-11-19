@@ -10404,6 +10404,7 @@ M:	Ard Biesheuvel <ardb@kernel.org>
 S:	Maintained
 F:	include/linux/fgkaslr_elf.h
 F:	lib/fgkaslr/
+F:	scripts/fgkaslr/
 
 FINTEK F75375S HARDWARE MONITOR AND FAN CONTROLLER DRIVER
 M:	Riku Voipio <riku.voipio@iki.fi>
