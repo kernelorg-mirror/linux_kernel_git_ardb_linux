@@ -76,15 +76,17 @@ early_param("tsc_early_khz", tsc_early_khz_setup);
 
 __always_inline void __cyc2ns_read(struct cyc2ns_data *data)
 {
-	int seq, idx;
+	int seq;
 
 	do {
-		seq = this_cpu_read(cyc2ns.seq.seqcount.sequence);
-		idx = seq & 1;
+		struct cyc2ns_data __percpu *d;
 
-		data->cyc2ns_offset = this_cpu_read(cyc2ns.data[idx].cyc2ns_offset);
-		data->cyc2ns_mul    = this_cpu_read(cyc2ns.data[idx].cyc2ns_mul);
-		data->cyc2ns_shift  = this_cpu_read(cyc2ns.data[idx].cyc2ns_shift);
+		seq = this_cpu_read(cyc2ns.seq.seqcount.sequence);
+		d = &cyc2ns.data[seq & 1];
+
+		data->cyc2ns_offset = this_cpu_read(d->cyc2ns_offset);
+		data->cyc2ns_mul    = this_cpu_read(d->cyc2ns_mul);
+		data->cyc2ns_shift  = this_cpu_read(d->cyc2ns_shift);
 
 	} while (unlikely(seq != this_cpu_read(cyc2ns.seq.seqcount.sequence)));
 }
