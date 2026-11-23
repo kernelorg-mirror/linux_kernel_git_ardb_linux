@@ -7959,7 +7959,7 @@ static void hrtick_start_fair(struct rq *rq, struct task_struct *p)
 	u64 vdelta;
 	u64 delta;
 
-	WARN_ON_ONCE(task_rq(p) != rq);
+	WARN_ON_ONCE(task_cpu(p) != cpu_of(rq));
 
 	if (rq->cfs.h_nr_queued <= 1)
 		return;
