@@ -659,6 +659,27 @@
  * Also placing .text.hot section at the beginning of a page, this
  * would help the TLB performance.
  */
+#ifdef CONFIG_FGKASLR
+/*
+ * FG-KASLR: pin TEXT_SPLIT and NOINSTR_TEXT (whose ranges are bracketed by
+ * boundary symbols) ahead of [__fgkaslr_start, __fgkaslr_end), which the
+ * linker packs into 4 KiB chunks. Omit the unused __unlikely_text_* and
+ * __hot_text_* bracketing symbols, since linker-script symbol assignments are
+ * not allowed inside the randomized region.
+ */
+#define TEXT_TEXT							\
+		ALIGN_FUNCTION();					\
+		TEXT_SPLIT						\
+		NOINSTR_TEXT						\
+		__fgkaslr_start = .;					\
+		*(.text.asan.* .text.tsan.*)				\
+		*(.text.unknown .text.unknown.*)			\
+		*(.text.unlikely .text.unlikely.*)			\
+		*(.text.hot .text.hot.*)				\
+		*(TEXT_MAIN .text.fixup)				\
+		*(.ref.text)						\
+		__fgkaslr_end = .;
+#else
 #define TEXT_TEXT							\
 		ALIGN_FUNCTION();					\
 		*(.text.asan.* .text.tsan.*)				\
@@ -670,6 +691,7 @@
 		*(TEXT_MAIN .text.fixup)				\
 		NOINSTR_TEXT						\
 		*(.ref.text)
+#endif
 
 /* sched.text is aling to function alignment to secure we have same
  * address even at second ld pass when generating System.map */
@@ -803,12 +825,22 @@
 #define KERNEL_CTORS()
 #endif
 
+#ifdef CONFIG_FGKASLR
+#define FGKASLR_TABLES()						\
+	. = ALIGN(8);							\
+	BOUNDED_SECTION_POST_LABEL(.init.rodata.fgkaslr,		\
+				   __fgkaslr_tables, _start, _end)
+#else
+#define FGKASLR_TABLES()
+#endif
+
 /* init and exit section handling */
 #define INIT_DATA							\
 	KEEP(*(SORT(___kentry+*)))					\
 	*(.init.data .init.data.*)					\
 	KERNEL_CTORS()							\
 	MCOUNT_REC()							\
+	FGKASLR_TABLES()						\
 	*(.init.rodata .init.rodata.*)					\
 	FTRACE_EVENTS()							\
 	TRACE_SYSCALLS()						\

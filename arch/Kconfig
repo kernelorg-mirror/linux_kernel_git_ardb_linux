@@ -1570,6 +1570,69 @@ config RANDOMIZE_KSTACK_OFFSET_DEFAULT
 	  "randomize_kstack_offset=on/off", and this config chooses the default
 	  boot state.
 
+config ARCH_SUPPORTS_FGKASLR
+	bool
+
+config LD_HAS_FGKASLR
+	def_bool $(ld-option,--fgkaslr-policy=callgraph)
+
+config AS_HAS_LINK_ORDER_ENTSIZE
+	# .pushsection .tbl, "ao", @progbits, 4, .L1
+	def_bool $(as-instr,.L1:\n.pushsection .tbl$(comma)\042ao\042$(comma)@progbits$(comma)4$(comma).L1)
+
+config FGKASLR
+	bool "Page-granular fine-grained KASLR"
+	depends on ARCH_SUPPORTS_FGKASLR && LD_HAS_FGKASLR && AS_HAS_LINK_ORDER_ENTSIZE
+	depends on KALLSYMS_SINGLE_PASS || !KALLSYMS
+	help
+	  Build the kernel with -ffunction-sections and link vmlinux with
+	  LLD's -z fgkaslr option, packing [__fgkaslr_start, __fgkaslr_end)
+	  in .text into 4 KiB chunks of whole input sections and emitting
+	  compact relocation and table-sorting metadata into PT_GNU_FGKASLR
+	  (.gnu.fgkaslr) and file-only debug/symbol metadata into
+	  .gnu.fgkaslr.rela.
+
+	  At boot, the pre-kernel loader verifies the metadata and permutes
+	  the 4 KiB text chunks using a 256-bit ChaCha20 seed before the
+	  kernel executes, falling back to the canonical layout if any check
+	  fails or if "nokaslr" is passed on the command line.
+
+	  scripts/fgkaslr/fgkaslr-apply applies the identical permutation
+	  offline to vmlinux (including .symtab and DWARF sections) given a
+	  boot seed (--seed or --seed-from=/proc/kcore or /proc/vmcore).
+	  Setting FGK_POLICY=<callgraph|sequential|ffd> or FGK_ORDER=<file>
+	  on the make command line passes --fgkaslr-policy or --fgkaslr-order
+	  to the linker.
+
+	  If unsure, say N.
+
+config FGKASLR_RETAIN_SEED
+	bool "Retain the FG-KASLR seed for debugging and crash dumps"
+	depends on FGKASLR
+	default y
+	help
+	  Store the 256-bit text permutation seed in __fgkaslr_seed in
+	  read-only data outside the randomized text region (where hardware
+	  debuggers can read it at its canonical address plus the base KASLR
+	  offset), and export it in VMCOREINFO as FGKASLR_SEED= for both
+	  post-mortem crash dumps (/proc/vmcore) and live privileged
+	  debugging via /proc/kcore's PT_NOTE segment (gated on CAP_SYS_RAWIO
+	  and LOCKDOWN_KCORE). An all-zero seed denotes the canonical layout.
+
+	  Say N to omit the seed slot from the kernel image so the loader
+	  clears its only copy of the seed before jumping to the kernel.
+
+config FGKASLR_SEED_CMDLINE
+	bool "Allow fgkaslr_seed= on the command line (DANGEROUS)"
+	depends on FGKASLR
+	help
+	  Allow the pre-kernel loader to take the 256-bit FG-KASLR seed from
+	  fgkaslr_seed=<64 hex digits> on the kernel command line so that a
+	  specific layout can be reproduced during testing. Anyone who
+	  controls the command line controls the text layout.
+
+	  If unsure, say N.
+
 config ARCH_OPTIONAL_KERNEL_RWX
 	def_bool n
 

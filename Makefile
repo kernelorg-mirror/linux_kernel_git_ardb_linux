@@ -1258,6 +1258,12 @@ ifneq ($(CONFIG_ARCH_VMLINUX_NEEDS_RELOCS),)
 LDFLAGS_vmlinux	+= --discard-none
 endif
 
+ifdef CONFIG_FGKASLR
+LDFLAGS_vmlinux	+= -z fgkaslr \
+		   $(if $(FGK_POLICY),--fgkaslr-policy=$(FGK_POLICY)) \
+		   $(if $(FGK_ORDER),--fgkaslr-order=$(FGK_ORDER))
+endif
+
 # Align the architecture of userspace programs with the kernel
 USERFLAGS_FROM_KERNEL := --target=%
 

@@ -131,6 +131,9 @@ config BUILDTIME_MCOUNT_SORT
        bool
        default y
        depends on HAVE_BUILDTIME_MCOUNT_SORT && DYNAMIC_FTRACE
+       # __mcount_loc holds absolute, base-relocated addresses, so FG-KASLR
+       # cannot re-sort it after permuting .text: ftrace sorts it at boot.
+       depends on !FGKASLR
        help
          Sort the mcount_loc section at build time.
 

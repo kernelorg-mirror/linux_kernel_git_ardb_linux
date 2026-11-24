@@ -5,6 +5,7 @@
  */
 
 #include <linux/buildid.h>
+#include <linux/fgkaslr.h>
 #include <linux/init.h>
 #include <linux/utsname.h>
 #include <linux/vmalloc.h>
@@ -243,6 +244,11 @@ static int __init crash_save_vmcoreinfo_init(void)
 	VMCOREINFO_SYMBOL(kallsyms_token_index);
 	VMCOREINFO_SYMBOL(kallsyms_offsets);
 #endif /* CONFIG_KALLSYMS */
+
+	/* FG-KASLR text permutation seed; all zeros mean canonical layout */
+	if (IS_ENABLED(CONFIG_FGKASLR_RETAIN_SEED))
+		vmcoreinfo_append_str("FGKASLR_SEED=%*phN\n", FGKASLR_SEED_SIZE,
+				      __fgkaslr_seed);
 
 	arch_crash_save_vmcoreinfo();
 	update_vmcoreinfo_note();

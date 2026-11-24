@@ -31,8 +31,32 @@
 #include <linux/kernel.h>
 #include <linux/bsearch.h>
 #include <linux/btf_ids.h>
+#include <linux/fgkaslr.h>
 
 #include "kallsyms_internal.h"
+
+/*
+ * kallsyms_offsets[] is sorted, but not only by link order: kallsyms
+ * --post-link sorts the symbols of the linker script in, from the space after
+ * the SHF_LINK_ORDER sections, so the linker cannot infer the table. Describe
+ * all of it, keyed by the place-relative reference to each symbol, with the
+ * companion arrays that only kallsyms knows the format of.
+ */
+DEFINE_FGKASLR_TABLE_COMPANIONS(fgkaslr_kallsyms_table,
+	kallsyms_offsets, kallsyms_offsets_end,
+	0, sizeof(*kallsyms_offsets), 1, 3,
+	.fields = {
+		{ 0, FGK_FK_REL32, FGK_FF_KEY | FGK_FF_BYADDR },
+	},
+	.companions = {
+		{ (uintptr_t)kallsyms_names, (uintptr_t)kallsyms_names_end,
+		  FGK_CK_ULEB_RECORDS, 0, 0, 0, 0, 0 },
+		{ (uintptr_t)kallsyms_markers, (uintptr_t)kallsyms_markers_end,
+		  FGK_CK_SAMPLED_OFFSETS, sizeof(*kallsyms_markers), 0, 8, 0, 0 },
+		{ (uintptr_t)kallsyms_seqs_of_names,
+		  (uintptr_t)kallsyms_seqs_of_names_end,
+		  FGK_CK_INDEX_REMAP, 3, FGK_CF_BIG_ENDIAN, 0, 0, 0 },
+	});
 
 /*
  * Expand a compressed symbol data into the resulting uncompressed string,

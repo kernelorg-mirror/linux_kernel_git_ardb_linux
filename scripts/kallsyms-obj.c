@@ -721,10 +721,20 @@ static bool lds_sym_listed(const struct lds_sym *ls, size_t n,
 	return false;
 }
 
+/*
+ * The bounds of the FG-KASLR randomized region: __fgkaslr_start has the address
+ * of the first chunk in the canonical layout, but doesn't move with it.
+ */
+static bool fgkaslr_bound(const char *name, size_t len)
+{
+	return (len == 15 && !strncmp(name, "__fgkaslr_start", len)) ||
+	       (len == 13 && !strncmp(name, "__fgkaslr_end", len));
+}
+
 static void add_lds_sym(struct lds_sym **ls, size_t *n, const char *name,
 			size_t len, bool provide)
 {
-	if (lds_sym_listed(*ls, *n, name, len))
+	if (lds_sym_listed(*ls, *n, name, len) || fgkaslr_bound(name, len))
 		return;
 	*ls = xrealloc(*ls, (*n + 1) * sizeof(**ls));
 	(*ls)[*n].name = xmalloc(len + 1);
