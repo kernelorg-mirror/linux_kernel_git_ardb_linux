@@ -172,6 +172,9 @@ efi_zboot_entry(efi_handle_t handle, efi_system_table_t *systab)
 	if (status != EFI_SUCCESS)
 		return status;
 
+	if (IS_ENABLED(CONFIG_FGKASLR) && IS_ENABLED(CONFIG_EFI_ZBOOT_ELF))
+		efi_fgkaslr_parse_cmdline(cmdline_ptr);
+
 	efi_info("Decompressing Linux Kernel...\n");
 
 	if (zboot_load_size != (unsigned long)zboot_load_size)
@@ -249,6 +252,15 @@ efi_zboot_entry(efi_handle_t handle, efi_system_table_t *systab)
 	if (status != EFI_SUCCESS) {
 		efi_free(alloc_size, alloc_base);
 		return status;
+	}
+
+	if (IS_ENABLED(CONFIG_FGKASLR) && head_size) {
+		status = efi_zboot_fgkaslr_apply((void *)(image_base - head_size),
+						 head_size + body_size + tail_size);
+		if (status != EFI_SUCCESS) {
+			efi_free(alloc_size, alloc_base);
+			return status;
+		}
 	}
 
 	if (image_size > body_size)

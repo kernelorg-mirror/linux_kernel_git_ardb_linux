@@ -86,8 +86,9 @@ config EFI_ZBOOT
 	  (The compression algorithm used is described in the zboot header)
 
 config EFI_ZBOOT_ELF
-	bool "Use vmlinux ELF image as EFI zboot payload"
+	bool "Use vmlinux ELF image as EFI zboot payload" if !FGKASLR
 	depends on EFI_ZBOOT && ARM64
+	default y if FGKASLR
 	help
 	  Embed the stripped vmlinux ELF image in the EFI zboot wrapper in
 	  addition to exposing the flat binary kernel payload. The standard

@@ -10404,6 +10404,7 @@ M:	Ard Biesheuvel <ardb@kernel.org>
 S:	Maintained
 F:	arch/x86/boot/compressed/fgkaslr.c
 F:	arch/x86/boot/compressed/libfgk.c
+F:	drivers/firmware/efi/libstub/zboot-fgkaslr.c
 F:	include/linux/fgkaslr.h
 F:	include/linux/fgkaslr_elf.h
 F:	kernel/fgkaslr.c

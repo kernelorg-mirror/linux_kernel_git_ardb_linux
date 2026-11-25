@@ -1319,4 +1319,7 @@ efi_status_t efi_zboot_decompress_size(const u8 *src, unsigned long src_len,
 efi_status_t efi_zboot_decompress(const u8 *src, unsigned long src_len,
 				  u8 *out, unsigned long outlen);
 
+void efi_fgkaslr_parse_cmdline(const char *cmdline);
+efi_status_t efi_zboot_fgkaslr_apply(void *elf, unsigned long elf_size);
+
 #endif
