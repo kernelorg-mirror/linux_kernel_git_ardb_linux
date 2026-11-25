@@ -96,6 +96,7 @@ platform firmware.
 
    Firmware <firmware-guide/index>
    Firmware and Devicetree <devicetree/index>
+   UEFI <efi/index>
 
 
 Architecture-specific documentation
