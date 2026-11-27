@@ -675,7 +675,7 @@ static unsigned long get_ksymbol_core(struct kallsym_iter *iter)
 	unsigned off = iter->nameoff;
 
 	iter->module_name[0] = '\0';
-	iter->value = kallsyms_sym_address(iter->pos);
+	iter->value = iter->show_value ? kallsyms_sym_address(iter->pos) : 0;
 
 	iter->type = kallsyms_get_symbol_type(off);
 
@@ -726,6 +726,24 @@ static int update_iter(struct kallsym_iter *iter, loff_t pos)
 	/* Module symbols can be accessed randomly. */
 	if (pos >= kallsyms_num_syms)
 		return update_iter_mod(iter, pos);
+
+	/*
+	 * Under FG-KASLR, walking kallsyms_offsets sequentially reveals the
+	 * permuted chunk order even when symbol addresses are masked. Walk
+	 * kallsyms_seqs_of_names instead so core symbols are emitted in
+	 * canonical alphabetical order.
+	 */
+	if (IS_ENABLED(CONFIG_FGKASLR) && !iter->show_value) {
+		if (pos == 0) {
+			iter->pos_mod_end = 0;
+			iter->pos_ftrace_mod_end = 0;
+			iter->pos_bpf_end = 0;
+		}
+		iter->nameoff = get_symbol_offset(get_symbol_seq(pos));
+		get_ksymbol_core(iter);
+		iter->pos = pos + 1;
+		return 1;
+	}
 
 	/* If we're not on the desired position, reset to new position. */
 	if (pos != iter->pos)
@@ -909,6 +927,7 @@ const char *kdb_walk_kallsyms(loff_t *pos)
 	if (*pos == 0) {
 		memset(&kdb_walk_kallsyms_iter, 0,
 		       sizeof(kdb_walk_kallsyms_iter));
+		kdb_walk_kallsyms_iter.show_value = 1;
 		reset_iter(&kdb_walk_kallsyms_iter, 0);
 	}
 	while (1) {
