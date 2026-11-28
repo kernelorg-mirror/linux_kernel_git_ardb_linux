@@ -6,6 +6,7 @@
 
 #define RO_EXCEPTION_TABLE_ALIGN	4
 #define RUNTIME_DISCARD_EXIT
+#define EMITS_PT_NOTE
 
 #include <asm/pgtable.h>
 #define LOAD_OFFSET KERNEL_LINK_ADDR
@@ -23,13 +24,20 @@ ENTRY(_start)
 
 jiffies = jiffies_64;
 
+PHDRS {
+	text PT_LOAD FLAGS(7);	/* RWX */
+	note PT_NOTE FLAGS(0);	/* ___ */
+}
+
 SECTIONS
 {
 	/* Beginning of code and text segment */
 	. = LOAD_OFFSET;
 	_start = .;
 	_text = .;
-	HEAD_TEXT_SECTION
+	.head.text : AT(ADDR(.head.text) - LOAD_OFFSET) {
+		HEAD_TEXT
+	} :text
 	. = ALIGN(PAGE_SIZE);
 
 	.text : {
@@ -158,7 +166,10 @@ SECTIONS
 	BSS_SECTION(PAGE_SIZE, PAGE_SIZE, 0)
 
 #ifdef CONFIG_EFI
-	. = ALIGN(PECOFF_SECTION_ALIGNMENT);
+	/* the PT_LOAD segment must cover [_text, _end), i.e., this padding too */
+	.bss..pecoff_padding (NOLOAD) : {
+		. = ALIGN(PECOFF_SECTION_ALIGNMENT);
+	}
 	__pecoff_data_virt_size = ABSOLUTE(. - __pecoff_text_end);
 	__pecoff_data_virt_end = ABSOLUTE(.);
 #endif

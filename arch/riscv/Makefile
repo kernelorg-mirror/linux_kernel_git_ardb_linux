@@ -6,7 +6,7 @@
 # for more details.
 #
 
-LDFLAGS_vmlinux := -z norelro
+LDFLAGS_vmlinux := -z norelro $(call ld-option,--no-warn-rwx-segments)
 ifeq ($(CONFIG_RELOCATABLE),y)
 	LDFLAGS_vmlinux += -shared -Bsymbolic -z notext
 	KBUILD_CFLAGS += -fPIE
