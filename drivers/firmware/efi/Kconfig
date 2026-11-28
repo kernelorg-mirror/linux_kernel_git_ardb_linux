@@ -87,7 +87,7 @@ config EFI_ZBOOT
 
 config EFI_ZBOOT_ELF
 	bool "Use vmlinux ELF image as EFI zboot payload" if !FGKASLR
-	depends on EFI_ZBOOT && ARM64
+	depends on EFI_ZBOOT && (ARM64 || (RISCV && 64BIT))
 	default y if FGKASLR
 	help
 	  Embed the stripped vmlinux ELF image in the EFI zboot wrapper in
