@@ -194,6 +194,8 @@ void __init apply_vdso_alternatives(void *base, size_t alternatives_begin, size_
 			    RISCV_ALTERNATIVES_BOOT);
 }
 
+static_assert(sizeof(struct alt_entry) == ALT_ENTRY_SIZE);
+
 void __init apply_boot_alternatives(void)
 {
 	/* If called on non-boot cpu things could go wrong */

@@ -11,6 +11,10 @@ ifeq ($(CONFIG_RELOCATABLE),y)
 	LDFLAGS_vmlinux += -shared -Bsymbolic -z notext
 	KBUILD_CFLAGS += -fPIE
 endif
+ifeq ($(CONFIG_FGKASLR),y)
+	KBUILD_CFLAGS_KERNEL += -ffunction-sections
+	KBUILD_RUSTFLAGS_KERNEL += -Zfunction-sections=y
+endif
 ifeq ($(CONFIG_DYNAMIC_FTRACE),y)
 	LDFLAGS_vmlinux += --no-relax
 	KBUILD_CPPFLAGS += -DCC_USING_PATCHABLE_FUNCTION_ENTRY

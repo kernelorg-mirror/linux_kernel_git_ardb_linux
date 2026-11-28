@@ -13,6 +13,7 @@
  * check failure cleanly falls back to the canonical layout.
  */
 #include <linux/efi.h>
+#include <linux/libfdt.h>
 #include <linux/string.h>
 #include <asm/efi.h>
 #include <asm/setup.h>
@@ -137,22 +138,51 @@ static bool fgk_get_seed(u8 seed[32], const char **src)
 
 static u64 fgk_ticks(void)
 {
-#ifdef CONFIG_ARM64
+#if defined(CONFIG_ARM64)
 	u64 t;
 
 	asm volatile("isb; mrs %0, cntvct_el0" : "=r"(t) :: "memory");
+	return t;
+#elif defined(CONFIG_RISCV)
+	unsigned long t;
+
+	asm volatile("rdtime %0" : "=r"(t) :: "memory");
 	return t;
 #else
 	return 0;
 #endif
 }
 
+#ifdef CONFIG_RISCV
+/* The time CSR ticks at the /cpus timebase-frequency given by the DT. */
+static u64 fgk_timebase_hz(void)
+{
+	unsigned long fdt_size;
+	const fdt32_t *prop;
+	void *fdt;
+	int node;
+
+	fdt = get_fdt(&fdt_size);
+	if (!fdt)
+		return 0;
+	node = fdt_path_offset(fdt, "/cpus");
+	if (node < 0)
+		return 0;
+	prop = fdt_getprop(fdt, node, "timebase-frequency", NULL);
+	return prop ? fdt32_to_cpu(*prop) : 0;
+}
+#endif
+
 static u64 fgk_us(u64 ticks)
 {
-#ifdef CONFIG_ARM64
+#if defined(CONFIG_ARM64)
 	u64 f;
 
 	asm("mrs %0, cntfrq_el0" : "=r"(f));
+	return f ? ticks * 1000000 / f : 0;
+#elif defined(CONFIG_RISCV)
+	u64 f = fgk_timebase_hz();
+
 	return f ? ticks * 1000000 / f : 0;
 #else
 	return 0;
