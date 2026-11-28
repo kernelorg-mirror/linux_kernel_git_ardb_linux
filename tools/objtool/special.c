@@ -139,29 +139,35 @@ int special_get_alts(struct elf *elf, struct list_head *alts)
 	INIT_LIST_HEAD(alts);
 
 	for (entry = entries; entry->sec; entry++) {
-		sec = find_section_by_name(elf, entry->sec);
-		if (!sec)
-			continue;
+		/*
+		 * A special section may be split into several sections of the
+		 * same name, e.g. SHF_LINK_ORDER sections linked to the code
+		 * they refer to.
+		 */
+		for_each_sec(elf, sec) {
+			if (strcmp(sec->name, entry->sec))
+				continue;
 
-		if (sec_size(sec) % entry->size != 0) {
-			ERROR("%s size not a multiple of %d", sec->name, entry->size);
-			return -1;
-		}
-
-		nr_entries = sec_size(sec) / entry->size;
-
-		for (idx = 0; idx < nr_entries; idx++) {
-			alt = malloc(sizeof(*alt));
-			if (!alt) {
-				ERROR_GLIBC("malloc failed");
+			if (sec_size(sec) % entry->size != 0) {
+				ERROR("%s size not a multiple of %d", sec->name, entry->size);
 				return -1;
 			}
-			memset(alt, 0, sizeof(*alt));
 
-			if (get_alt_entry(elf, entry, sec, idx, alt))
-				return -1;
+			nr_entries = sec_size(sec) / entry->size;
 
-			list_add_tail(&alt->list, alts);
+			for (idx = 0; idx < nr_entries; idx++) {
+				alt = malloc(sizeof(*alt));
+				if (!alt) {
+					ERROR_GLIBC("malloc failed");
+					return -1;
+				}
+				memset(alt, 0, sizeof(*alt));
+
+				if (get_alt_entry(elf, entry, sec, idx, alt))
+					return -1;
+
+				list_add_tail(&alt->list, alts);
+			}
 		}
 	}
 
