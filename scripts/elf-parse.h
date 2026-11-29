@@ -39,6 +39,7 @@ struct elf_funcs {
 	uint64_t (*shdr_entsize)(Elf_Shdr *shdr);
 	uint64_t (*shdr_flags)(Elf_Shdr *shdr);
 	uint32_t (*shdr_link)(Elf_Shdr *shdr);
+	uint32_t (*shdr_info)(Elf_Shdr *shdr);
 	uint32_t (*shdr_name)(Elf_Shdr *shdr);
 	uint32_t (*shdr_type)(Elf_Shdr *shdr);
 	uint8_t (*sym_type)(Elf_Sym *sym);
@@ -148,6 +149,7 @@ SHDR_ADDR(entsize)
 SHDR_ADDR(flags)
 
 SHDR_WORD(link)
+SHDR_WORD(info)
 SHDR_WORD(name)
 SHDR_WORD(type)
 

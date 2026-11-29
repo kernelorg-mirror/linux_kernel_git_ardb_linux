@@ -105,6 +105,7 @@ static int elf_parse(const char *fname, void *addr, uint32_t types)
 		elf_parser.shdr_addr		= shdr32_addr;
 		elf_parser.shdr_offset		= shdr32_offset;
 		elf_parser.shdr_link		= shdr32_link;
+		elf_parser.shdr_info		= shdr32_info;
 		elf_parser.shdr_size		= shdr32_size;
 		elf_parser.shdr_name		= shdr32_name;
 		elf_parser.shdr_type		= shdr32_type;
@@ -137,6 +138,7 @@ static int elf_parse(const char *fname, void *addr, uint32_t types)
 		elf_parser.shdr_addr		= shdr64_addr;
 		elf_parser.shdr_offset		= shdr64_offset;
 		elf_parser.shdr_link		= shdr64_link;
+		elf_parser.shdr_info		= shdr64_info;
 		elf_parser.shdr_size		= shdr64_size;
 		elf_parser.shdr_name		= shdr64_name;
 		elf_parser.shdr_type		= shdr64_type;
