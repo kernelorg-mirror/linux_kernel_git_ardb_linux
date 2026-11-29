@@ -9,6 +9,7 @@
 #include <linux/objtool_types.h>
 #include <asm/orc_types.h>
 
+#include <objtool/builtin.h>
 #include <objtool/check.h>
 #include <objtool/orc.h>
 #include <objtool/warn.h>
@@ -43,6 +44,55 @@ static unsigned long alt_group_len(struct alt_group *alt_group)
 	return alt_group->last_insn->offset +
 	       alt_group->last_insn->len -
 	       alt_group->first_insn->offset;
+}
+
+/*
+ * Emit one .orc_unwind/.orc_unwind_ip pair per text section, as SHF_LINK_ORDER
+ * sections linked to that text section. The linker then emits both arrays
+ * sorted by address (each section's entries are already in address order, and
+ * its terminator sorts before the first entry of the section that follows),
+ * and keeps them parallel, since both have byte alignment and the same number
+ * of entries for every linked-to section.
+ */
+static int orc_write_link_order(struct objtool_file *file,
+				struct list_head *orc_list)
+{
+	struct orc_list_entry *entry, *first;
+	struct section *orc_sec, *ip_sec;
+
+	entry = list_first_entry(orc_list, struct orc_list_entry, list);
+	while (&entry->list != orc_list) {
+		struct section *insn_sec = entry->insn_sec;
+		unsigned int nr = 0, idx = 0;
+
+		first = entry;
+		list_for_each_entry_from(entry, orc_list, list) {
+			if (entry->insn_sec != insn_sec)
+				break;
+			nr++;
+		}
+
+		orc_sec = elf_create_link_order_section(file->elf, ".orc_unwind",
+							sizeof(struct orc_entry),
+							nr, 0, insn_sec);
+		ip_sec = elf_create_link_order_section(file->elf, ".orc_unwind_ip",
+						       sizeof(int), nr, nr,
+						       insn_sec);
+		if (!orc_sec || !ip_sec)
+			return -1;
+
+		entry = first;
+		list_for_each_entry_from(entry, orc_list, list) {
+			if (entry->insn_sec != insn_sec)
+				break;
+			if (write_orc_entry(file->elf, orc_sec, ip_sec, idx++,
+					    entry->insn_sec, entry->insn_off,
+					    &entry->orc))
+				return -1;
+		}
+	}
+
+	return 0;
 }
 
 int orc_create(struct objtool_file *file)
@@ -125,6 +175,14 @@ int orc_create(struct objtool_file *file)
 		WARN("file already has .orc_unwind section, skipping");
 		return -1;
 	}
+
+	/*
+	 * The module loader looks the ORC sections up by name, so modules keep
+	 * a single pair, which it sorts at load time.
+	 */
+	if (!opts.module)
+		return orc_write_link_order(file, &orc_list);
+
 	orc_sec = elf_create_section(file->elf, ".orc_unwind",
 				     nr * sizeof(struct orc_entry),
 				     sizeof(struct orc_entry),
