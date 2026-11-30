@@ -331,6 +331,7 @@ struct elf_file {
 	unsigned int shnum, shentsize;
 	const char *shstrtab;
 	Elf_Shdr *symtab;
+	const uint32_t *symtab_shndx;	/* SHT_SYMTAB_SHNDX, if any */
 	const char *strtab;
 	size_t nr_syms;
 };
@@ -356,6 +357,25 @@ static inline Elf_Sym *elf_symbol(const struct elf_file *elf, size_t index)
 
 	return (Elf_Sym *)(base + shdr_offset(elf->symtab) +
 			   index * shdr_entsize(elf->symtab));
+}
+
+/*
+ * The index of the section that symbol @index is defined in, or SHN_UNDEF if
+ * none (undefined, absolute or common symbols). Indices that are too large
+ * for st_shndx, as in objects with SHN_LORESERVE or more sections, come from
+ * SHT_SYMTAB_SHNDX.
+ */
+static inline unsigned int elf_symbol_section(const struct elf_file *elf,
+					      size_t index)
+{
+	unsigned int shndx = sym_shndx(elf_symbol(elf, index));
+
+	if (shndx == SHN_XINDEX)
+		return elf->symtab_shndx ?
+			elf_parser.r(&elf->symtab_shndx[index]) : SHN_UNDEF;
+	if (shndx >= SHN_LORESERVE)
+		return SHN_UNDEF;
+	return shndx;
 }
 
 #endif /* _SCRIPTS_ELF_PARSE_H */

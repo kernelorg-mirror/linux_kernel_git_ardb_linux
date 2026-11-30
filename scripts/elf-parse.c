@@ -231,7 +231,7 @@ int elf_open_ro(char const *fname, uint32_t types, struct elf_file *elf)
 {
 	Elf_Ehdr *ehdr;
 	Elf_Shdr *first;
-	unsigned int shstrndx, i;
+	unsigned int shstrndx, i, j;
 
 	memset(elf, 0, sizeof(*elf));
 	elf->base = elf_map_ro(fname, &elf->size, types);
@@ -266,6 +266,17 @@ int elf_open_ro(char const *fname, uint32_t types, struct elf_file *elf)
 	elf->strtab = (const char *)elf->base +
 		      shdr_offset(elf_section(elf, shdr_link(elf->symtab)));
 	elf->nr_syms = shdr_size(elf->symtab) / shdr_entsize(elf->symtab);
+
+	/* Section indices too large for st_shndx, if any. */
+	for (j = 0; j < elf->shnum; j++) {
+		Elf_Shdr *shdr = elf_section(elf, j);
+
+		/* The loop above stopped past the symbol table, at i - 1. */
+		if (shdr_type(shdr) == SHT_SYMTAB_SHNDX &&
+		    shdr_link(shdr) == i - 1)
+			elf->symtab_shndx = (const uint32_t *)
+				((const char *)elf->base + shdr_offset(shdr));
+	}
 
 	return 0;
 }
