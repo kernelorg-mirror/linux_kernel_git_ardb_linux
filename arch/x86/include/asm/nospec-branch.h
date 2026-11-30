@@ -201,14 +201,17 @@
  *	ptr->RIP = tmp;		// Overwrite interrupt return IP
  *	ptr->RSP += 8;		// Emulate RET
  *
+ * The range check is a single unsigned compare of L2 - RIP against L2 - L1,
+ * which also tells whether RIP == L1.
+ *
  * This ensures that this interrupt returns to the original return IP without
  * resuming the interrupted safe-RET sequence.
  */
 #define __FIXUP_INTR_SAFERET(name, ptr, rip_offs, rsp_offs)	\
-	cmpq	$(name)+5, rip_offs(ptr);			\
+	leaq	(name)+5(%rip), %rdx;				\
+	subq	rip_offs(ptr), %rdx;				\
+	cmpq	$5, %rdx;					\
 	ja	2f;						\
-	cmpq	$(name), rip_offs(ptr);				\
-	jb	2f;						\
 	jne	1f;						\
 	addq	$8, rsp_offs(ptr);				\
 	1:;							\
