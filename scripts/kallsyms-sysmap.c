@@ -94,23 +94,33 @@ static bool is_modinfo_id(const char *name)
 
 static bool sysmap_omits(const char *name, char type)
 {
-	size_t i;
+	size_t i, len;
 
 	/* Absolute, undefined and debugging symbols. */
 	if (type == 'a' || type == 'N' || type == 'U' || type == 'w')
 		return true;
 
+	/* This runs for every symbol: compare the first byte first. */
 	for (i = 0; i < ARRAY_SIZE(sysmap_omit_prefixes); i++)
-		if (string_starts_with(name, sysmap_omit_prefixes[i]))
+		if (name[0] == sysmap_omit_prefixes[i][0] &&
+		    string_starts_with(name, sysmap_omit_prefixes[i]))
 			return true;
-	for (i = 0; i < ARRAY_SIZE(sysmap_omit_suffixes); i++)
-		if (string_ends_with(name, sysmap_omit_suffixes[i]))
+	len = strlen(name);
+	for (i = 0; i < ARRAY_SIZE(sysmap_omit_suffixes); i++) {
+		size_t suffix_len = strlen(sysmap_omit_suffixes[i]);
+
+		if (len >= suffix_len &&
+		    !memcmp(name + len - suffix_len, sysmap_omit_suffixes[i],
+			    suffix_len))
 			return true;
+	}
 	for (i = 0; i < ARRAY_SIZE(sysmap_omit_names); i++)
-		if (strcmp(name, sysmap_omit_names[i]) == 0)
+		if (name[0] == sysmap_omit_names[i][0] &&
+		    strcmp(name, sysmap_omit_names[i]) == 0)
 			return true;
 	for (i = 0; i < ARRAY_SIZE(sysmap_omit_patterns); i++)
-		if (strstr(name, sysmap_omit_patterns[i]))
+		if (memchr(name, sysmap_omit_patterns[i][0], len) &&
+		    strstr(name, sysmap_omit_patterns[i]))
 			return true;
 
 	return is_range_thunk(name) || is_modinfo_id(name);
