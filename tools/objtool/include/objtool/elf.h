@@ -169,6 +169,10 @@ struct section *elf_create_section_pair(struct elf *elf, const char *name,
 
 struct section *elf_create_rela_section(struct elf *elf, struct section *sec,
 					unsigned int reloc_nr);
+struct section *elf_create_link_order_section(struct elf *elf, const char *name,
+					      size_t entsize, unsigned int nr,
+					      unsigned int nr_relocs,
+					      struct section *link);
 
 struct symbol *elf_create_symbol(struct elf *elf, const char *name,
 				 struct section *sec, unsigned int bind,

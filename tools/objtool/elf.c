@@ -1448,15 +1448,15 @@ void *elf_add_data(struct elf *elf, struct section *sec, const void *data, size_
 	return sec->data->d_buf;
 }
 
-struct section *elf_create_section(struct elf *elf, const char *name,
-				   size_t size, size_t entsize,
-				   unsigned int type, unsigned int align,
-				   unsigned int flags)
+static struct section *__elf_create_section(struct elf *elf, const char *name,
+					    size_t size, size_t entsize,
+					    unsigned int type, unsigned int align,
+					    unsigned int flags, bool unique)
 {
 	struct section *sec, *shstrtab;
 	Elf_Scn *s;
 
-	if (name && find_section_by_name(elf, name)) {
+	if (unique && name && find_section_by_name(elf, name)) {
 		ERROR("section '%s' already exists", name);
 		return NULL;
 	}
@@ -1539,6 +1539,15 @@ add:
 	mark_sec_changed(elf, sec, true);
 
 	return sec;
+}
+
+struct section *elf_create_section(struct elf *elf, const char *name,
+				   size_t size, size_t entsize,
+				   unsigned int type, unsigned int align,
+				   unsigned int flags)
+{
+	return __elf_create_section(elf, name, size, entsize, type, align,
+				    flags, true);
 }
 
 static int elf_alloc_reloc(struct elf *elf, struct section *rsec)
@@ -1649,8 +1658,10 @@ done:
 	return 0;
 }
 
-struct section *elf_create_rela_section(struct elf *elf, struct section *sec,
-					unsigned int nr_relocs)
+static struct section *__elf_create_rela_section(struct elf *elf,
+						 struct section *sec,
+						 unsigned int nr_relocs,
+						 bool unique)
 {
 	struct section *rsec;
 	char *rsec_name;
@@ -1663,9 +1674,10 @@ struct section *elf_create_rela_section(struct elf *elf, struct section *sec,
 	strcpy(rsec_name, ".rela");
 	strcat(rsec_name, sec->name);
 
-	rsec = elf_create_section(elf, rsec_name, nr_relocs * elf_rela_size(elf),
-				  elf_rela_size(elf), SHT_RELA, elf_addr_size(elf),
-				  SHF_INFO_LINK);
+	rsec = __elf_create_section(elf, rsec_name,
+				    nr_relocs * elf_rela_size(elf),
+				    elf_rela_size(elf), SHT_RELA,
+				    elf_addr_size(elf), SHF_INFO_LINK, unique);
 	free(rsec_name);
 	if (!rsec)
 		return NULL;
@@ -1688,6 +1700,12 @@ struct section *elf_create_rela_section(struct elf *elf, struct section *sec,
 	rsec->base = sec;
 
 	return rsec;
+}
+
+struct section *elf_create_rela_section(struct elf *elf, struct section *sec,
+					unsigned int nr_relocs)
+{
+	return __elf_create_rela_section(elf, sec, nr_relocs, true);
 }
 
 struct reloc *elf_create_reloc(struct elf *elf, struct section *sec,
@@ -1729,6 +1747,33 @@ struct section *elf_create_section_pair(struct elf *elf, const char *name,
 		return NULL;
 
 	if (!elf_create_rela_section(elf, sec, nr_relocs))
+		return NULL;
+
+	return sec;
+}
+
+/*
+ * Create an SHF_LINK_ORDER section (and its relocation section, if @nr_relocs
+ * is non-zero) whose contents describe @link. Several such sections may share
+ * a name: the linker orders them by the output position of their linked-to
+ * sections, and discards them together with those sections.
+ */
+struct section *elf_create_link_order_section(struct elf *elf, const char *name,
+					      size_t entsize, unsigned int nr,
+					      unsigned int nr_relocs,
+					      struct section *link)
+{
+	struct section *sec;
+
+	sec = __elf_create_section(elf, name, nr * entsize, entsize,
+				   SHT_PROGBITS, 1, SHF_ALLOC | SHF_LINK_ORDER,
+				   false);
+	if (!sec)
+		return NULL;
+
+	sec->sh.sh_link = link->idx;
+
+	if (nr_relocs && !__elf_create_rela_section(elf, sec, nr_relocs, false))
 		return NULL;
 
 	return sec;
