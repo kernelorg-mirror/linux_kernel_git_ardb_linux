@@ -3,7 +3,7 @@
  * kallsyms tables built from vmlinux.o and the objects that the final link
  * adds to it, instead of from preliminary links of vmlinux.
  *
- * kallsyms --object [--all-symbols] [--pc-relative] foo.o
+ * kallsyms --object [--all-symbols] [--pc-relative] [--tokens=FILE] foo.o
  *
  *	Gives each section of the relocatable object foo.o that has symbols
  *	for kallsyms two more sections, both SHF_LINK_ORDER and linked to it:
@@ -15,19 +15,34 @@
  *	section, as it does with linker relaxation.
  *
  *	.kallsyms_names<section>: the type and name of each symbol, in the
- *	same order and in the format of kallsyms_names[], uncompressed.
+ *	same order and in the format of kallsyms_names[]: uncompressed, or
+ *	compressed with the token table in FILE that --compress wrote.
  *
  *	The linker emits these in the order of the sections they describe, so
  *	that they make up kallsyms_offsets[] and kallsyms_names[], and drops
  *	them together with their sections, e.g. with --gc-sections.
+ *
+ * kallsyms --object --compress=FILE --lds=LDS [--all-symbols] [--pc-relative]
+ *	vmlinux.o
+ *
+ *	Describes the symbols of vmlinux.o, after objtool if that runs on it,
+ *	with all names compressed with the token table that suits them,
+ *	which goes in vmlinux.o for kallsyms_token_table[] and
+ *	kallsyms_token_index[], and in FILE for the objects that the final
+ *	link adds to vmlinux.o. Also describes what link order cannot place,
+ *	in .kallsyms_lds_offsets and .kallsyms_lds_names: the symbols that the
+ *	linker script LDS assigns addresses to, the __start_ and __stop_
+ *	symbols that the linker defines, and those of SHF_MERGE sections.
  */
 
+#include <ctype.h>
 #include <fcntl.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <hash.h>
 #include <xalloc.h>
 
 #include "elf-parse.h"
@@ -41,6 +56,11 @@
  */
 #define EXIT_OFFSETS_PREFIX	".kallsyms_exit_offsets"
 #define EXIT_NAMES_PREFIX	".kallsyms_exit_names"
+#define TOKEN_INDEX_SECTION	".kallsyms_token_index"
+#define TOKEN_TABLE_SECTION	".kallsyms_token_table"
+/* For the symbols that the linker script or the linker define */
+#define LDS_OFFSETS_SECTION	".kallsyms_lds_offsets"
+#define LDS_NAMES_SECTION	".kallsyms_lds_names"
 
 /* The relocation types of a 32-bit reference to a symbol, per machine. */
 struct reloc_types {
@@ -109,6 +129,17 @@ struct new_section {
 
 static struct new_section *new_sections;
 static unsigned int nr_new_sections, new_sections_size;
+
+/* New contents of an existing section (the symbol table and its strings). */
+struct override {
+	unsigned int shndx;
+	unsigned char *data;
+	size_t size;
+	uint64_t offset;
+};
+
+static struct override overrides[3];
+static unsigned int nr_overrides;
 
 static struct new_section *add_section(const char *prefix, const char *name)
 {
@@ -425,8 +456,8 @@ static void pad_to(int fd, uint64_t *pos, uint64_t align, const char *path)
 /*
  * Add the new sections to the object in place: after its contents (without
  * the section headers if they come last), the new sections, a new section
- * name table, and the section headers, old and new. Large objects are not
- * copied.
+ * name table, and the section headers, old and new. Old sections in
+ * overrides[] get new contents. Large objects (vmlinux.o) are not copied.
  */
 static void write_object(const char *path, const struct elf_file *elf)
 {
@@ -477,6 +508,11 @@ static void write_object(const char *path, const struct elf_file *elf)
 		ns->offset = pos;
 		write_at(fd, ns->data, ns->size, &pos, path);
 	}
+	for (i = 0; i < nr_overrides; i++) {
+		pad_to(fd, &pos, 8, path);
+		overrides[i].offset = pos;
+		write_at(fd, overrides[i].data, overrides[i].size, &pos, path);
+	}
 
 	/* The old section names, followed by the new ones. */
 	shstr_off = pos;
@@ -489,6 +525,13 @@ static void write_object(const char *path, const struct elf_file *elf)
 	}
 	shstr_size = pos - shstr_off;
 
+	for (i = 0; i < nr_overrides; i++) {
+		unsigned char *shdr = shdrs + (size_t)overrides[i].shndx *
+					      elf->shentsize;
+
+		put_word(shdr + (is64 ? 24 : 16), overrides[i].offset);
+		put_word(shdr + (is64 ? 32 : 20), overrides[i].size);
+	}
 	put_word(shdrs + (size_t)shstrndx * elf->shentsize + (is64 ? 24 : 16),
 		 shstr_off);
 	put_word(shdrs + (size_t)shstrndx * elf->shentsize + (is64 ? 32 : 20),
@@ -515,14 +558,536 @@ static void write_object(const char *path, const struct elf_file *elf)
 	free(ehdr_copy);
 }
 
-int kallsyms_object(const char *path, bool all_symbols, bool pc_relative)
+/* The token table: 256 NUL-terminated strings, one per byte value. */
+struct tokens {
+	char *table;
+	size_t size;
+	const char *str[256];
+	size_t len[256];
+};
+
+static void index_tokens(struct tokens *t)
+{
+	size_t off = 0;
+	int i;
+
+	for (i = 0; i < 256; i++) {
+		if (off >= t->size) {
+			fprintf(stderr, "kallsyms: truncated token table\n");
+			exit(EXIT_FAILURE);
+		}
+		t->str[i] = t->table + off;
+		t->len[i] = strlen(t->str[i]);
+		off += t->len[i] + 1;
+	}
+}
+
+static void read_tokens_file(const char *path, struct tokens *t)
+{
+	FILE *f = fopen(path, "rb");
+	long size = -1;
+
+	if (f && !fseek(f, 0, SEEK_END))
+		size = ftell(f);
+	if (size < 0 || fseek(f, 0, SEEK_SET)) {
+		perror(path);
+		exit(EXIT_FAILURE);
+	}
+	t->size = size;
+	t->table = xmalloc(t->size + 1);
+	if (fread(t->table, 1, t->size, f) != t->size) {
+		perror(path);
+		exit(EXIT_FAILURE);
+	}
+	t->table[t->size] = '\0';
+	fclose(f);
+}
+
+static void read_tokens(const char *path, struct tokens *t)
+{
+	read_tokens_file(path, t);
+	index_tokens(t);
+}
+
+/* Write the token table for the objects that the final link adds. */
+static void write_tokens(const char *path, const struct tokens *t)
+{
+	struct tokens old;
+	FILE *f;
+
+	/* Leave the file alone if it is the same, not to rebuild them. */
+	f = fopen(path, "rb");
+	if (f) {
+		fclose(f);
+		read_tokens(path, &old);
+		if (old.size == t->size && !memcmp(old.table, t->table, t->size))
+			return;
+	}
+
+	f = fopen(path, "wb");
+	if (!f || fwrite(t->table, 1, t->size, f) != t->size || fclose(f)) {
+		perror(path);
+		exit(EXIT_FAILURE);
+	}
+}
+
+/*
+ * Encode a type and name with an existing token table, in as few tokens as
+ * it allows.
+ */
+static unsigned int encode(const unsigned char *raw, unsigned int len,
+			   unsigned char *out, const struct tokens *t)
+{
+	unsigned int cost[KSYM_NAME_LEN + 2], next[KSYM_NAME_LEN + 2];
+	unsigned char code[KSYM_NAME_LEN + 2];
+	unsigned int i, n = 0;
+	int c;
+
+	cost[len] = 0;
+	for (i = len; i-- > 0;) {
+		cost[i] = UINT32_MAX;
+		for (c = 0; c < 256; c++) {
+			size_t l = t->len[c];
+
+			if (!l || l > len - i || memcmp(raw + i, t->str[c], l) ||
+			    cost[i + l] == UINT32_MAX ||
+			    cost[i + l] + 1 >= cost[i])
+				continue;
+			cost[i] = cost[i + l] + 1;
+			next[i] = i + l;
+			code[i] = c;
+		}
+	}
+	if (cost[0] == UINT32_MAX) {
+		fprintf(stderr, "kallsyms: no tokens for %.*s\n",
+			(int)len - 1, raw + 1);
+		exit(EXIT_FAILURE);
+	}
+	for (i = 0; i < len; i = next[i])
+		out[n++] = code[i];
+	return n;
+}
+
+/* A symbol that the linker script, or the linker, defines. */
+struct lds_sym {
+	char *name;
+	size_t sym;		/* symbol table index, existing or new */
+	bool provide;		/* only defined if referenced */
+	bool resolved;		/* sym is known already */
+};
+
+static bool ident_start(int c)
+{
+	return isalpha(c) || c == '_';
+}
+
+static bool ident_char(int c)
+{
+	return isalnum(c) || c == '_' || c == '.' || c == '$';
+}
+
+static bool lds_sym_listed(const struct lds_sym *ls, size_t n,
+			   const char *name, size_t len)
+{
+	size_t i;
+
+	for (i = 0; i < n; i++)
+		if (!strncmp(ls[i].name, name, len) && !ls[i].name[len])
+			return true;
+	return false;
+}
+
+static void add_lds_sym(struct lds_sym **ls, size_t *n, const char *name,
+			size_t len, bool provide)
+{
+	if (lds_sym_listed(*ls, *n, name, len))
+		return;
+	*ls = xrealloc(*ls, (*n + 1) * sizeof(**ls));
+	(*ls)[*n].name = xmalloc(len + 1);
+	memcpy((*ls)[*n].name, name, len);
+	(*ls)[*n].name[len] = '\0';
+	(*ls)[*n].provide = provide;
+	(*ls)[*n].resolved = false;
+	(*n)++;
+}
+
+/* Whether the assignment at @t + @i is in PROVIDE() or PROVIDE_HIDDEN(). */
+static bool in_provide(const char *t, size_t i)
+{
+	while (i && isspace(t[i - 1]))
+		i--;
+	if (!i || t[--i] != '(')
+		return false;
+	while (i && isspace(t[i - 1]))
+		i--;
+	return (i >= 7 && !strncmp(t + i - 7, "PROVIDE", 7)) ||
+	       (i >= 14 && !strncmp(t + i - 14, "PROVIDE_HIDDEN", 14));
+}
+
+/*
+ * The symbols that the preprocessed linker script assigns an address to:
+ * "sym = .;" or "sym = other;", also in PROVIDE() and the like, but not
+ * sizes or other absolute values, which kallsyms leaves out, and which a
+ * place-relative reference may not reach.
+ */
+static void parse_lds(const char *path, struct lds_sym **ls, size_t *n)
+{
+	struct tokens file;
+	const char *t;
+	size_t i, j, k, r;
+
+	read_tokens_file(path, &file);
+	t = file.table;
+	for (i = 0; i < file.size;) {
+		if (t[i] == '/' && t[i + 1] == '*') {
+			const char *end = strstr(t + i + 2, "*/");
+
+			i = end ? (size_t)(end - t) + 2 : file.size;
+			continue;
+		}
+		if (t[i] == '"') {
+			const char *end = strchr(t + i + 1, '"');
+
+			i = end ? (size_t)(end - t) + 1 : file.size;
+			continue;
+		}
+		if (!ident_start(t[i]) || (i && ident_char(t[i - 1]))) {
+			i++;
+			continue;
+		}
+		for (j = i; ident_char(t[j]); j++)
+			;
+		for (k = j; isspace(t[k]); k++)
+			;
+		r = 0;
+		if (t[k] == '=' && t[k + 1] != '=') {
+			for (k++; isspace(t[k]); k++)
+				;
+			if (t[k] == '.' && !ident_char(t[k + 1]))
+				r = k + 1;
+			else if (ident_start(t[k]))
+				for (r = k; ident_char(t[r]); r++)
+					;
+			for (; r && isspace(t[r]); r++)
+				;
+			if (r && (t[r] == ';' || t[r] == ')'))
+				add_lds_sym(ls, n, t + i, j - i,
+					    in_provide(t, i));
+		}
+		i = j;
+	}
+	free(file.table);
+}
+
+static bool c_identifier(const char *s)
+{
+	if (!ident_start(*s))
+		return false;
+	for (; *s; s++)
+		if (!isalnum(*s) && *s != '_')
+			return false;
+	return true;
+}
+
+/*
+ * The symbols to describe that link order cannot place: those that the
+ * final link defines rather than the objects (that the linker script assigns
+ * addresses to, and the __start_ and __stop_ symbols of sections with C
+ * identifier names), and those of SHF_MERGE sections, whose contents the
+ * linker may merge. Gives the former the index of the undefined symbol of
+ * vmlinux.o that refers to them, or a new one, past the existing symbols,
+ * counted in @nr_new.
+ */
+static struct lds_sym *linker_symbols(const struct elf_file *elf,
+				      const struct sysmap *map,
+				      bool all_symbols, const char *lds,
+				      size_t *count, size_t *nr_new)
+{
+	struct lds_sym *ls = NULL;
+	size_t i, j, n = 0, size, *slots, *found;
+	bool *defined;
+
+	for (i = 0; i < map->nr_syms; i++) {
+		const struct sysmap_symbol *s = &map->syms[i];
+		Elf_Shdr *shdr = elf_section(elf, s->shndx);
+		const char *secname = elf_section_name(elf, shdr);
+		uint64_t flags = shdr_flags(shdr);
+
+		if (!(flags & SHF_ALLOC) ||
+		    !section_merged(shdr) || (flags & SHF_GROUP) ||
+		    section_dropped(secname) || s->type == 'u' ||
+		    s->type == 'n' || strlen(s->name) >= KSYM_NAME_LEN)
+			continue;
+		if (!all_symbols && (!(flags & SHF_EXECINSTR) ||
+				     exit_section(secname)))
+			continue;
+		ls = xrealloc(ls, (n + 1) * sizeof(*ls));
+		ls[n].name = xstrdup(s->name);
+		ls[n].sym = s->index;
+		ls[n].provide = false;
+		ls[n].resolved = true;
+		n++;
+	}
+
+	parse_lds(lds, &ls, &n);
+
+	for (i = 1; i < elf->nr_syms; i++) {
+		Elf_Sym *sym = elf_symbol(elf, i);
+		const char *name = elf->strtab + sym_name(sym), *sec = NULL;
+
+		if (sym_shndx(sym) != SHN_UNDEF)
+			continue;
+		if (string_starts_with(name, "__start_"))
+			sec = name + strlen("__start_");
+		else if (string_starts_with(name, "__stop_"))
+			sec = name + strlen("__stop_");
+		if (!sec || !c_identifier(sec))
+			continue;
+		for (j = 1; j < elf->shnum; j++)
+			if (!strcmp(elf_section_name(elf, elf_section(elf, j)),
+				    sec))
+				break;
+		if (j < elf->shnum)
+			add_lds_sym(&ls, &n, name, strlen(name), true);
+	}
+
+	/*
+	 * Look the names up in one pass over the symbol table, in a hash table
+	 * of the indices (plus one) of those that are not resolved yet.
+	 */
+	for (size = 16; size < 2 * n; size *= 2)
+		;
+	slots = xcalloc(size, sizeof(*slots));
+	defined = xcalloc(n + 1, sizeof(*defined));
+	found = xcalloc(n + 1, sizeof(*found));
+	for (i = 0; i < n; i++) {
+		if (ls[i].resolved)
+			continue;
+		for (j = hash_str(ls[i].name) & (size - 1); slots[j];
+		     j = (j + 1) & (size - 1))
+			;
+		slots[j] = i + 1;
+	}
+	for (i = 1; i < elf->nr_syms; i++) {
+		Elf_Sym *sym = elf_symbol(elf, i);
+		const char *name = elf->strtab + sym_name(sym);
+
+		for (j = hash_str(name) & (size - 1); slots[j];
+		     j = (j + 1) & (size - 1)) {
+			size_t k = slots[j] - 1;
+
+			if (strcmp(ls[k].name, name))
+				continue;
+			if (sym_shndx(sym) != SHN_UNDEF)
+				defined[k] = true;
+			else if (sym_bind(sym) != STB_LOCAL)
+				found[k] = i;
+			break;
+		}
+	}
+
+	*nr_new = 0;
+	for (i = 0, j = 0; i < n; i++) {
+		if (ls[i].resolved) {
+			ls[j++] = ls[i];
+			continue;
+		}
+		if (sysmap_omits(ls[i].name, 'T')) {
+			free(ls[i].name);
+			continue;
+		}
+		/*
+		 * Defined by an object after all, or by PROVIDE() only if
+		 * something refers to it, which nothing does.
+		 */
+		if (defined[i] || (ls[i].provide && !found[i])) {
+			free(ls[i].name);
+			continue;
+		}
+		ls[j].name = ls[i].name;
+		ls[j].sym = found[i] ? found[i] : elf->nr_syms + (*nr_new)++;
+		j++;
+	}
+
+	free(found);
+	free(defined);
+	free(slots);
+	*count = j;
+	return ls;
+}
+
+static void put_sym(unsigned char *p, uint32_t name)
+{
+	memset(p, 0, is64 ? sizeof(Elf64_Sym) : sizeof(Elf32_Sym));
+	put32(p, name);
+	p[is64 ? 4 : 12] = ELF64_ST_INFO(STB_GLOBAL, STT_NOTYPE);
+}
+
+/*
+ * Describe the symbols of the linker script in sections of their own, which
+ * the linker script places after the others in the tables, with undefined
+ * symbols for those that vmlinux.o does not refer to yet. The post-link pass
+ * types them, sorts them in, and drops those that kallsyms leaves out. The
+ * names leave room for names to take another byte to encode when the
+ * post-link pass gives them the type that they have in vmlinux.
+ */
+static void describe_lds(const struct elf_file *elf, unsigned int symtab_shndx,
+			 const struct reloc_types *rt, bool pc_relative,
+			 const struct lds_sym *ls, size_t n, size_t nr_new,
+			 unsigned char **recs, const unsigned int *lens)
+{
+	struct new_section *offsets, *relocs, *names;
+	unsigned int offsets_idx = elf->shnum + nr_new_sections;
+	unsigned int strtab_shndx = shdr_link(elf->symtab);
+	Elf_Shdr *strtab = elf_section(elf, strtab_shndx);
+	size_t i, rsz = reloc_size(rt->rela), names_size = 0, entsize;
+	size_t symtab_size = shdr_size(elf->symtab);
+	size_t strtab_size = shdr_size(strtab), str_pos;
+	struct override *o;
+
+	offsets = add_section(LDS_OFFSETS_SECTION, "");
+	offsets->type = SHT_PROGBITS;
+	offsets->flags = SHF_ALLOC;
+	offsets->align = 4;
+	offsets->entsize = 4;
+	offsets->size = 4 * n;
+	offsets->data = xcalloc(1, offsets->size + 1);
+
+	relocs = add_section(rt->rela ? ".rela" : ".rel", offsets->name);
+	relocs->type = rt->rela ? SHT_RELA : SHT_REL;
+	relocs->flags = SHF_INFO_LINK;
+	relocs->link = symtab_shndx;
+	relocs->info = offsets_idx;
+	relocs->align = is64 ? 8 : 4;
+	relocs->entsize = rsz;
+	relocs->size = rsz * n;
+	relocs->data = xmalloc(relocs->size + 1);
+	for (i = 0; i < n; i++)
+		put_reloc(relocs->data + i * rsz, rt->rela, 4 * i, ls[i].sym,
+			  pc_relative ? rt->rel32 : rt->abs32);
+
+#define NAMES_SLACK	4096
+	for (i = 0; i < n; i++)
+		names_size += lens[i] + 2 + 1;
+	names_size += NAMES_SLACK;
+	names = add_section(LDS_NAMES_SECTION, "");
+	names->type = SHT_PROGBITS;
+	names->flags = SHF_ALLOC;
+	names->align = 1;
+	names->data = xcalloc(1, names_size + 1);
+	for (i = 0; i < n; i++) {
+		names->size += put_length(names->data + names->size, lens[i]);
+		memcpy(names->data + names->size, recs[i], lens[i]);
+		names->size += lens[i];
+	}
+	names->size += n + NAMES_SLACK;
+
+	if (!nr_new)
+		return;
+	if (strtab_shndx == ehdr_shstrndx((Elf_Ehdr *)elf->base)) {
+		fprintf(stderr, "kallsyms: shared string tables\n");
+		exit(EXIT_FAILURE);
+	}
+
+	/* The new undefined symbols, and their names. */
+	entsize = shdr_entsize(elf->symtab);
+	o = &overrides[nr_overrides++];
+	o->shndx = symtab_shndx;
+	o->size = symtab_size + nr_new * entsize;
+	o->data = xmalloc(o->size);
+	memcpy(o->data, (const char *)elf->base + shdr_offset(elf->symtab),
+	       symtab_size);
+
+	str_pos = strtab_size;
+	for (i = 0; i < n; i++)
+		if (ls[i].sym >= elf->nr_syms)
+			str_pos += strlen(ls[i].name) + 1;
+	overrides[nr_overrides].shndx = strtab_shndx;
+	overrides[nr_overrides].size = str_pos;
+	overrides[nr_overrides].data = xmalloc(str_pos);
+	memcpy(overrides[nr_overrides].data,
+	       (const char *)elf->base + shdr_offset(strtab), strtab_size);
+	str_pos = strtab_size;
+	for (i = 0; i < n; i++) {
+		if (ls[i].sym < elf->nr_syms)
+			continue;
+		put_sym(o->data + ls[i].sym * entsize, str_pos);
+		strcpy((char *)overrides[nr_overrides].data + str_pos,
+		       ls[i].name);
+		str_pos += strlen(ls[i].name) + 1;
+	}
+	nr_overrides++;
+
+	/* Section indices that do not fit in the symbols, if any */
+	for (i = 1; i < elf->shnum; i++) {
+		Elf_Shdr *shdr = elf_section(elf, i);
+
+		if (shdr_type(shdr) != SHT_SYMTAB_SHNDX ||
+		    shdr_link(shdr) != symtab_shndx)
+			continue;
+		o = &overrides[nr_overrides++];
+		o->shndx = i;
+		o->size = shdr_size(shdr) + 4 * nr_new;
+		o->data = xcalloc(1, o->size);
+		memcpy(o->data, (const char *)elf->base + shdr_offset(shdr),
+		       shdr_size(shdr));
+	}
+}
+
+/*
+ * The names of the symbols that .vmlinux.export.o defines for every exported
+ * symbol (see include/linux/export-internal.h), with the type that kallsyms
+ * gives them with --all-symbols. That object is linked after vmlinux.o, and
+ * its names are compressed with the token table of vmlinux.o, but it adds two
+ * for every symbol that vmlinux.o exports: count them in when choosing the
+ * token table. Returns their number, and their records at @recs if not NULL.
+ */
+static size_t export_records(const struct elf_file *elf, unsigned char **recs,
+			     unsigned int *lens)
+{
+	static const char *const prefixes[] = { "__ksymtab_", "__flags_" };
+	static const char marker[] = "__export_symbol_";
+	size_t i, j, n = 0;
+
+	for (i = 1; i < elf->nr_syms; i++) {
+		Elf_Sym *sym = elf_symbol(elf, i);
+		const char *name = elf->strtab + sym_name(sym);
+		unsigned int shndx = elf_symbol_section(elf, i);
+
+		if (!string_starts_with(name, marker) || shndx == SHN_UNDEF ||
+		    shndx >= elf->shnum ||
+		    strcmp(elf_section_name(elf, elf_section(elf, shndx)),
+			   ".export_symbol"))
+			continue;
+		name += strlen(marker);
+		for (j = 0; j < ARRAY_SIZE(prefixes); j++, n++) {
+			size_t len = strlen(prefixes[j]) + strlen(name);
+
+			if (!recs)
+				continue;
+			lens[n] = len + 1;
+			recs[n] = xmalloc(len + 1);
+			recs[n][0] = 'r';
+			memcpy(recs[n] + 1, prefixes[j], strlen(prefixes[j]));
+			memcpy(recs[n] + 1 + strlen(prefixes[j]), name,
+			       strlen(name));
+		}
+	}
+	return n;
+}
+
+int kallsyms_object(const char *path, bool all_symbols, bool pc_relative,
+		    const char *tokens_in, const char *tokens_out,
+		    const char *lds)
 {
 	const struct reloc_types *rt = NULL;
 	struct sysmap *map = sysmap_read_rel(path);
 	const struct elf_file *elf = &map->elf;
 	unsigned int symtab_shndx = 0;
+	struct lds_sym *ls = NULL;
+	struct tokens tokens;
 	struct entry *e;
-	size_t i, j, n = 0, nr_groups;
+	size_t i, j, n = 0, nl = 0, nr_new = 0, nr_groups;
 	struct group *groups;
 	int machine;
 
@@ -537,9 +1102,15 @@ int kallsyms_object(const char *path, bool all_symbols, bool pc_relative)
 		exit(EXIT_FAILURE);
 	}
 
-	for (i = 0; i < elf->shnum; i++)
-		if (elf_section(elf, i) == elf->symtab)
+	for (i = 0; i < elf->shnum; i++) {
+		Elf_Shdr *shdr = elf_section(elf, i);
+
+		/* Compressed already: this is done once per vmlinux.o. */
+		if (!strcmp(elf_section_name(elf, shdr), TOKEN_TABLE_SECTION))
+			goto out;
+		if (shdr == elf->symtab)
 			symtab_shndx = i;
+	}
 
 	e = xmalloc((map->nr_syms + 1) * sizeof(*e));
 	for (i = 0; i < map->nr_syms; i++) {
@@ -575,6 +1146,79 @@ int kallsyms_object(const char *path, bool all_symbols, bool pc_relative)
 	n = j;
 	qsort(e, n, sizeof(*e), compare_entries);
 
+	if (lds)
+		ls = linker_symbols(elf, map, all_symbols, lds, &nl, &nr_new);
+
+	if (tokens_out) {
+		size_t nx = all_symbols ? export_records(elf, NULL, NULL) : 0;
+		unsigned char **recs = xmalloc((n + nl + nx + 1) * sizeof(*recs));
+		unsigned int *lens = xmalloc((n + nl + nx + 1) * sizeof(*lens));
+		struct new_section *index, *table;
+		uint16_t idx[256];
+
+		/* The records are rewritten, so they have to be copies. */
+		for (i = 0; i < n; i++) {
+			recs[i] = xmalloc(e[i].rec_len);
+			memcpy(recs[i], e[i].rec, e[i].rec_len);
+			lens[i] = e[i].rec_len;
+		}
+		/* With a type until the post-link pass knows */
+		for (i = 0; i < nl; i++) {
+			lens[n + i] = strlen(ls[i].name) + 1;
+			recs[n + i] = xmalloc(lens[n + i]);
+			recs[n + i][0] = 'T';
+			memcpy(recs[n + i] + 1, ls[i].name, lens[n + i] - 1);
+		}
+		if (nx)
+			export_records(elf, recs + n + nl, lens + n + nl);
+		tokens.table = xmalloc(65536);
+		tokens.size = compress_names(recs, lens, n + nl + nx,
+					     tokens.table, 65536, idx);
+		for (i = 0; i < nx; i++)
+			free(recs[n + nl + i]);
+		if (!tokens.size) {
+			fprintf(stderr, "kallsyms: token table too large\n");
+			exit(EXIT_FAILURE);
+		}
+		for (i = 0; i < n; i++) {
+			e[i].rec = recs[i];
+			e[i].rec_len = lens[i];
+		}
+		index_tokens(&tokens);
+		write_tokens(tokens_out, &tokens);
+
+		index = add_section(TOKEN_INDEX_SECTION, "");
+		index->type = SHT_PROGBITS;
+		index->flags = SHF_ALLOC;
+		index->align = 2;
+		index->size = sizeof(idx);
+		index->data = xmalloc(index->size);
+		for (i = 0; i < 256; i++)
+			put16(index->data + 2 * i, idx[i]);
+
+		table = add_section(TOKEN_TABLE_SECTION, "");
+		table->type = SHT_PROGBITS;
+		table->flags = SHF_ALLOC;
+		table->align = 1;
+		table->size = tokens.size;
+		table->data = (unsigned char *)tokens.table;
+
+		if (lds)
+			describe_lds(elf, symtab_shndx, rt, pc_relative, ls, nl,
+				     nr_new, recs + n, lens + n);
+		free(lens);
+		free(recs);
+	} else if (tokens_in) {
+		read_tokens(tokens_in, &tokens);
+		for (i = 0; i < n; i++) {
+			unsigned char *out = xmalloc(e[i].rec_len);
+
+			e[i].rec_len = encode(e[i].rec, e[i].rec_len, out,
+					      &tokens);
+			e[i].rec = out;
+		}
+	}
+
 	/*
 	 * Describe the sections in the order of their names, which is where
 	 * SORT() in the linker script puts them, and so where the linker puts
@@ -603,6 +1247,7 @@ int kallsyms_object(const char *path, bool all_symbols, bool pc_relative)
 	if (nr_new_sections)
 		write_object(path, elf);
 	free(e);
+out:
 	sysmap_free(map);
 	return 0;
 }

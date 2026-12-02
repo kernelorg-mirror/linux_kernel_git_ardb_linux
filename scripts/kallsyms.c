@@ -115,7 +115,8 @@ static void usage(void)
 	fprintf(stderr, "Usage: kallsyms [--all-symbols] [--pc-relative] [--sysmap=out.map]\n"
 			"                in out.bin > out.S\n"
 			"       kallsyms --sysmap=out.map vmlinux\n"
-			"       kallsyms --object [--all-symbols] [--pc-relative] foo.o\n");
+			"       kallsyms --object [--all-symbols] [--pc-relative]\n"
+			"                [--tokens=in.tokens | --compress=out.tokens [--lds=vmlinux.lds]] foo.o\n");
 	exit(1);
 }
 
@@ -716,6 +717,49 @@ static void optimize_token_table(void)
 	optimize_result();
 }
 
+/*
+ * For kallsyms --object --compress: compress @n names, each a type and a
+ * name of @lens[i] bytes, in place, with the token table that suits them.
+ * Returns the compressed lengths in @lens, and the token table in @tokens,
+ * with the offset of every token in @index, or 0 if it takes more than @size
+ * bytes.
+ */
+size_t compress_names(unsigned char **names, unsigned int *lens,
+		      unsigned int n, char *tokens, size_t size,
+		      uint16_t *index)
+{
+	char buf[KSYM_NAME_LEN];
+	size_t off = 0, len;
+	unsigned int i;
+
+	for (i = 0; i < n; i++) {
+		struct sym_entry *sym = xmalloc(sizeof(*sym) + lens[i] + 1);
+
+		sym->len = lens[i];
+		memcpy(sym->sym, names[i], lens[i]);
+		sym->sym[lens[i]] = '\0';
+		add_table_entry(sym);
+	}
+
+	optimize_token_table();
+
+	for (i = 0; i < n; i++) {
+		memcpy(names[i], table[i]->sym, table[i]->len);
+		lens[i] = table[i]->len;
+	}
+
+	for (i = 0; i < 256; i++) {
+		len = expand_symbol(best_table[i], best_table_len[i], buf) + 1;
+		if (off + len > size)
+			return 0;
+		index[i] = off;
+		memcpy(tokens + off, buf, len);
+		off += len;
+	}
+
+	return off;
+}
+
 /* guess for "linker script provide" symbol */
 static int may_be_linker_script_provide_symbol(const struct sym_entry *se)
 {
@@ -792,7 +836,8 @@ static void sort_symbols(void)
 
 int main(int argc, char **argv)
 {
-	const char *in, *sysmap = NULL, *out_bin_name;
+	const char *in, *sysmap = NULL, *out_bin_name, *tokens = NULL;
+	const char *compress = NULL, *lds = NULL;
 	FILE *sysmap_out = NULL, *out_bin_file;
 
 	while (1) {
@@ -801,6 +846,9 @@ int main(int argc, char **argv)
 			{"pc-relative",     no_argument, &pc_relative,     1},
 			{"object",          no_argument, &object_mode,     1},
 			{"sysmap",    required_argument, NULL,           's'},
+			{"tokens",    required_argument, NULL,           't'},
+			{"compress",  required_argument, NULL,           'c'},
+			{"lds",       required_argument, NULL,           'l'},
 			{},
 		};
 
@@ -810,14 +858,22 @@ int main(int argc, char **argv)
 			break;
 		if (c == 's')
 			sysmap = optarg;
+		else if (c == 't')
+			tokens = optarg;
+		else if (c == 'c')
+			compress = optarg;
+		else if (c == 'l')
+			lds = optarg;
 		else if (c != 0)
 			usage();
 	}
 
 	if (object_mode) {
-		if (sysmap || optind + 1 != argc)
+		if (sysmap || optind + 1 != argc || (tokens && compress) ||
+		    (lds && !compress))
 			usage();
-		return kallsyms_object(argv[optind], all_symbols, pc_relative);
+		return kallsyms_object(argv[optind], all_symbols, pc_relative,
+				       tokens, compress, lds);
 	}
 
 	if (optind + 2 != argc && !(sysmap && optind + 1 == argc))

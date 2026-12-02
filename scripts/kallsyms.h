@@ -4,6 +4,7 @@
 
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -41,12 +42,20 @@ struct sysmap {
 	struct elf_file elf;	/* the mapping the names point into */
 };
 
+bool sysmap_omits(const char *name, char type);
 struct sysmap *sysmap_read(const char *path);
 struct sysmap *sysmap_read_rel(const char *path);
 void sysmap_write(const struct sysmap *map, FILE *out);
 void sysmap_free(struct sysmap *map);
 
+/* kallsyms.c */
+size_t compress_names(unsigned char **names, unsigned int *lens,
+		      unsigned int n, char *tokens, size_t size,
+		      uint16_t *index);
+
 /* kallsyms-obj.c */
-int kallsyms_object(const char *path, bool all_symbols, bool pc_relative);
+int kallsyms_object(const char *path, bool all_symbols, bool pc_relative,
+		    const char *tokens_in, const char *tokens_out,
+		    const char *lds);
 
 #endif /* KALLSYMS_H */

@@ -92,7 +92,7 @@ static bool is_modinfo_id(const char *name)
 	return !*p;
 }
 
-static bool sysmap_omits(const char *name, char type)
+bool sysmap_omits(const char *name, char type)
 {
 	size_t i, len;
 
