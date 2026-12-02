@@ -92,25 +92,35 @@ static bool is_modinfo_id(const char *name)
 	return !*p;
 }
 
-static bool sysmap_omits(const char *name, char type)
+bool sysmap_omits(const char *name, char type)
 {
-	size_t i;
+	size_t i, len;
 
 	/* Absolute, undefined and debugging symbols. */
 	if (type == 'a' || type == 'N' || type == 'U' || type == 'w')
 		return true;
 
+	/* This runs for every symbol: compare the first byte first. */
 	for (i = 0; i < ARRAY_SIZE(sysmap_omit_prefixes); i++)
-		if (string_starts_with(name, sysmap_omit_prefixes[i]))
+		if (name[0] == sysmap_omit_prefixes[i][0] &&
+		    string_starts_with(name, sysmap_omit_prefixes[i]))
 			return true;
-	for (i = 0; i < ARRAY_SIZE(sysmap_omit_suffixes); i++)
-		if (string_ends_with(name, sysmap_omit_suffixes[i]))
+	len = strlen(name);
+	for (i = 0; i < ARRAY_SIZE(sysmap_omit_suffixes); i++) {
+		size_t suffix_len = strlen(sysmap_omit_suffixes[i]);
+
+		if (len >= suffix_len &&
+		    !memcmp(name + len - suffix_len, sysmap_omit_suffixes[i],
+			    suffix_len))
 			return true;
+	}
 	for (i = 0; i < ARRAY_SIZE(sysmap_omit_names); i++)
-		if (strcmp(name, sysmap_omit_names[i]) == 0)
+		if (name[0] == sysmap_omit_names[i][0] &&
+		    strcmp(name, sysmap_omit_names[i]) == 0)
 			return true;
 	for (i = 0; i < ARRAY_SIZE(sysmap_omit_patterns); i++)
-		if (strstr(name, sysmap_omit_patterns[i]))
+		if (memchr(name, sysmap_omit_patterns[i][0], len) &&
+		    strstr(name, sysmap_omit_patterns[i]))
 			return true;
 
 	return is_range_thunk(name) || is_modinfo_id(name);
@@ -142,8 +152,9 @@ static char section_symbol_type(Elf_Shdr *shdr, const char *secname)
 }
 
 /* The letter nm prints for a symbol, or 0 for one it leaves out. */
-static char elf_symbol_type(const struct elf_file *elf, Elf_Sym *sym)
+static char elf_symbol_type(const struct elf_file *elf, size_t index)
 {
+	Elf_Sym *sym = elf_symbol(elf, index);
 	unsigned int bind = sym_bind(sym), type = sym_type(sym);
 	unsigned int shndx = sym_shndx(sym);
 	Elf_Shdr *shdr;
@@ -169,11 +180,12 @@ static char elf_symbol_type(const struct elf_file *elf, Elf_Sym *sym)
 
 	if (shndx == SHN_ABS) {
 		c = 'a';
-	} else if (shndx < elf->shnum) {
+	} else {
+		shndx = elf_symbol_section(elf, index);
+		if (shndx == SHN_UNDEF || shndx >= elf->shnum)
+			return '?';
 		shdr = elf_section(elf, shndx);
 		c = section_symbol_type(shdr, elf_section_name(elf, shdr));
-	} else {
-		return '?';
 	}
 
 	return bind == STB_GLOBAL ? toupper(c) : c;
@@ -199,7 +211,7 @@ static struct sysmap_symbol *elf_read_symbols(const struct elf_file *elf,
 	for (i = 1; i < elf->nr_syms; i++) {
 		Elf_Sym *sym = elf_symbol(elf, i);
 		const char *name = elf->strtab + sym_name(sym);
-		char type = elf_symbol_type(elf, sym);
+		char type = elf_symbol_type(elf, i);
 
 		if (!type || sysmap_omits(name, type))
 			continue;
@@ -224,6 +236,57 @@ struct sysmap *sysmap_read(const char *path)
 		exit(EXIT_FAILURE);
 	map->syms = elf_read_symbols(&map->elf, &map->nr_syms);
 	map->addr_width = elf_map_long_size(map->elf.base) * 2;
+
+	return map;
+}
+
+/* By section, then by offset, then by name. */
+static int compare_rel_symbols(const void *a, const void *b)
+{
+	const struct sysmap_symbol *sa = a, *sb = b;
+
+	if (sa->shndx != sb->shndx)
+		return sa->shndx < sb->shndx ? -1 : 1;
+	return compare_symbols(a, b);
+}
+
+/*
+ * The symbols of a relocatable object that System.map would list, with their
+ * values relative to their sections, and their section and symbol table
+ * indices.
+ */
+struct sysmap *sysmap_read_rel(const char *path)
+{
+	struct sysmap *map = xcalloc(1, sizeof(*map));
+	struct elf_file *elf = &map->elf;
+	size_t i, n = 0;
+
+	if (elf_open_ro(path, 1 << ET_REL, elf))
+		exit(EXIT_FAILURE);
+
+	map->syms = xmalloc(elf->nr_syms * sizeof(*map->syms));
+	for (i = 1; i < elf->nr_syms; i++) {
+		Elf_Sym *sym = elf_symbol(elf, i);
+		const char *name = elf->strtab + sym_name(sym);
+		unsigned int shndx = elf_symbol_section(elf, i);
+		char type = elf_symbol_type(elf, i);
+
+		if (!type || sysmap_omits(name, type))
+			continue;
+		if (shndx == SHN_UNDEF || shndx >= elf->shnum)
+			continue;
+
+		map->syms[n].addr = sym_value(sym);
+		map->syms[n].name = name;
+		map->syms[n].index = i;
+		map->syms[n].shndx = shndx;
+		map->syms[n].type = type;
+		n++;
+	}
+
+	qsort(map->syms, n, sizeof(*map->syms), compare_rel_symbols);
+	map->nr_syms = n;
+	map->addr_width = elf_map_long_size(elf->base) * 2;
 
 	return map;
 }

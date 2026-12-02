@@ -38,7 +38,6 @@
 
 #include "kallsyms.h"
 
-#define KSYM_NAME_LEN		512
 
 struct sym_entry {
 	unsigned long long addr;
@@ -64,6 +63,8 @@ static struct sym_entry **table;
 static unsigned int table_size, table_cnt;
 static int all_symbols;
 static int pc_relative;
+static int object_mode;
+static int post_link;
 
 /* A dynamic array of symbols, encoded by symbol index. */
 struct sym_arr {
@@ -114,7 +115,10 @@ static void usage(void)
 {
 	fprintf(stderr, "Usage: kallsyms [--all-symbols] [--pc-relative] [--sysmap=out.map]\n"
 			"                in out.bin > out.S\n"
-			"       kallsyms --sysmap=out.map vmlinux\n");
+			"       kallsyms --sysmap=out.map vmlinux\n"
+			"       kallsyms --object [--all-symbols] [--pc-relative]\n"
+			"                [--tokens=in.tokens | --compress=out.tokens [--lds=vmlinux.lds]] foo.o\n"
+			"       kallsyms --post-link [--all-symbols] [--pc-relative] vmlinux\n");
 	exit(1);
 }
 
@@ -538,15 +542,6 @@ static void learn_symbol(const unsigned char *symbol, int len)
 		token_profit[sym_token_index(symbol, i)]++;
 }
 
-/* decrease the count for all the possible tokens in a symbol */
-static void forget_symbol(const unsigned char *symbol, int len)
-{
-	int i;
-
-	for (i = 0; i < len - 1; i++)
-		token_profit[sym_token_index(symbol, i)]--;
-}
-
 static void token_add_symbol(unsigned int token_idx, unsigned int sym_idx)
 {
 	struct sym_arr *arr = &token_syms[token_idx];
@@ -567,25 +562,6 @@ static void symbol_index_all_tokens(const unsigned char *symbol, int len,
 		const unsigned int token_idx = sym_token_index(symbol, i);
 
 		token_add_symbol(token_idx, sym_idx);
-	}
-}
-
-/*
- * The symbol just got compressed. The only parts of the symbol that changed
- * meaningfully are those containing the newly assigned compressed char, so
- * index those.
- */
-static void symbol_index_new_tokens(const unsigned char *symbol, int len,
-				    unsigned int sym_idx, int compressed_chr)
-{
-	int i;
-
-	for (i = 0; i < len - 1; i++) {
-		const unsigned int token_idx = sym_token_index(symbol, i);
-
-		if (symbol[i] == compressed_chr ||
-		    symbol[i + 1] == compressed_chr)
-			token_add_symbol(token_idx, sym_idx);
 	}
 }
 
@@ -616,64 +592,59 @@ static void build_initial_token_table(void)
 		symbol_index_all_tokens(table[i]->sym, table[i]->len, i);
 }
 
-static unsigned char *find_token(unsigned char *str, int len,
-				 const unsigned char *token)
-{
-	int i;
-
-	for (i = 0; i < len - 1; i++) {
-		if (str[i] == token[0] && str[i+1] == token[1])
-			return &str[i];
-	}
-	return NULL;
-}
-
-/* replace a given token in all the valid symbols. Use the sampled symbols
- * to update the counts */
+/*
+ * Replace a given token in all the symbols that contain it, and update the
+ * profits and the symbol indexes of the tokens. Only the pairs of bytes that
+ * overlap a replaced token change: as no symbol contains @compressed_chr yet,
+ * the new pairs are those that contain it, and the others correspond one to
+ * one to the pairs that do not overlap a replaced token.
+ */
 static void compress_symbols(const unsigned char *str, int compressed_chr)
 {
 	const unsigned int token_idx = sym_token_index(str, 0);
+	const unsigned char t0 = str[0], t1 = str[1], c = compressed_chr;
 	struct sym_arr *arr = &token_syms[token_idx];
-	unsigned int sym_idx, j, len, size;
-	unsigned char *p1, *p2;
+	unsigned int sym_idx, j, i, k, w, len, next;
+	unsigned char *sym;
 
 	/* Iterate through all symbols this token is found in and compress. */
 	for (j = 0; j < arr->cnt; j++) {
 		sym_idx = arr->sym_indexes[j];
-
+		sym = table[sym_idx]->sym;
 		len = table[sym_idx]->len;
-		p1 = table[sym_idx]->sym;
 
 		/* find the token on the symbol */
-		p2 = find_token(p1, len, str);
-		if (!p2) continue;
+		for (i = 0; i + 1 < len; i++)
+			if (sym[i] == t0 && sym[i + 1] == t1)
+				break;
+		if (i + 1 >= len)
+			continue;
 
-		/* decrease the counts for this symbol's tokens */
-		forget_symbol(table[sym_idx]->sym, len);
-
-		size = len;
-
-		do {
-			*p2 = compressed_chr;
-			p2++;
-			size -= (p2 - p1);
-			memmove(p2, p2 + 1, size);
-			p1 = p2;
-			len--;
-
-			if (size < 2) break;
-
-			/* find the token on the symbol */
-			p2 = find_token(p1, size, str);
-
-		} while (p2);
-
-		table[sym_idx]->len = len;
-
-		/* increase the counts for this symbol's new tokens */
-		learn_symbol(table[sym_idx]->sym, len);
-		symbol_index_new_tokens(table[sym_idx]->sym, len, sym_idx,
-					compressed_chr);
+		/*
+		 * Replace the token wherever it occurs, from left to right,
+		 * decreasing the counts of the pairs that overlap a replaced
+		 * token (which are still intact at and after sym[i - 1]), and
+		 * increasing those of the pairs that contain @compressed_chr.
+		 */
+		for (w = i, next = 0; i < len; w++) {
+			if (i + 1 < len && sym[i] == t0 && sym[i + 1] == t1) {
+				for (k = i ? i - 1 : 0; k <= i + 1 && k + 1 < len; k++)
+					if (k >= next)
+						token_profit[sym_token_index(sym, k)]--;
+				next = i + 2;
+				sym[w] = c;
+				i += 2;
+			} else {
+				sym[w] = sym[i++];
+			}
+			if (w && (sym[w - 1] == c || sym[w] == c)) {
+				k = sym_token_index(sym, w - 1);
+				token_profit[k]++;
+				token_add_symbol(k, sym_idx);
+			}
+		}
+		sym[w] = '\0';
+		table[sym_idx]->len = w;
 	}
 
 	sym_arr_free(arr); /* No symbol contains this token any more. */
@@ -746,6 +717,49 @@ static void optimize_token_table(void)
 	insert_real_symbols_in_table();
 
 	optimize_result();
+}
+
+/*
+ * For kallsyms --object --compress: compress @n names, each a type and a
+ * name of @lens[i] bytes, in place, with the token table that suits them.
+ * Returns the compressed lengths in @lens, and the token table in @tokens,
+ * with the offset of every token in @index, or 0 if it takes more than @size
+ * bytes.
+ */
+size_t compress_names(unsigned char **names, unsigned int *lens,
+		      unsigned int n, char *tokens, size_t size,
+		      uint16_t *index)
+{
+	char buf[KSYM_NAME_LEN];
+	size_t off = 0, len;
+	unsigned int i;
+
+	for (i = 0; i < n; i++) {
+		struct sym_entry *sym = xmalloc(sizeof(*sym) + lens[i] + 1);
+
+		sym->len = lens[i];
+		memcpy(sym->sym, names[i], lens[i]);
+		sym->sym[lens[i]] = '\0';
+		add_table_entry(sym);
+	}
+
+	optimize_token_table();
+
+	for (i = 0; i < n; i++) {
+		memcpy(names[i], table[i]->sym, table[i]->len);
+		lens[i] = table[i]->len;
+	}
+
+	for (i = 0; i < 256; i++) {
+		len = expand_symbol(best_table[i], best_table_len[i], buf) + 1;
+		if (off + len > size)
+			return 0;
+		index[i] = off;
+		memcpy(tokens + off, buf, len);
+		off += len;
+	}
+
+	return off;
 }
 
 /* guess for "linker script provide" symbol */
@@ -824,14 +838,20 @@ static void sort_symbols(void)
 
 int main(int argc, char **argv)
 {
-	const char *in, *sysmap = NULL, *out_bin_name;
+	const char *in, *sysmap = NULL, *out_bin_name, *tokens = NULL;
+	const char *compress = NULL, *lds = NULL;
 	FILE *sysmap_out = NULL, *out_bin_file;
 
 	while (1) {
 		static const struct option long_options[] = {
 			{"all-symbols",     no_argument, &all_symbols,     1},
 			{"pc-relative",     no_argument, &pc_relative,     1},
+			{"object",          no_argument, &object_mode,     1},
+			{"post-link",       no_argument, &post_link,       1},
 			{"sysmap",    required_argument, NULL,           's'},
+			{"tokens",    required_argument, NULL,           't'},
+			{"compress",  required_argument, NULL,           'c'},
+			{"lds",       required_argument, NULL,           'l'},
 			{},
 		};
 
@@ -841,8 +861,26 @@ int main(int argc, char **argv)
 			break;
 		if (c == 's')
 			sysmap = optarg;
+		else if (c == 't')
+			tokens = optarg;
+		else if (c == 'c')
+			compress = optarg;
+		else if (c == 'l')
+			lds = optarg;
 		else if (c != 0)
 			usage();
+	}
+
+	if (object_mode || post_link) {
+		if (object_mode == post_link || sysmap || optind + 1 != argc ||
+		    (post_link && (tokens || compress)) || (tokens && compress) ||
+		    (lds && !compress))
+			usage();
+		if (object_mode)
+			return kallsyms_object(argv[optind], all_symbols,
+					       pc_relative, tokens, compress, lds);
+		return kallsyms_post_link(argv[optind], all_symbols,
+					  pc_relative);
 	}
 
 	if (optind + 2 != argc && !(sysmap && optind + 1 == argc))

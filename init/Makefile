@@ -59,4 +59,11 @@ include/generated/utsversion.h: FORCE
 	$(call filechk,uts_version)
 
 $(obj)/version-timestamp.o: include/generated/utsversion.h
+ifdef CONFIG_KALLSYMS_SINGLE_PASS
+# Linked after vmlinux.o, so its names are compressed with the tokens of those
+# of vmlinux.o.
+$(obj)/version-timestamp.o: kallsyms-object := y
+$(obj)/version-timestamp.o: kallsyms-object-args += --tokens=$(KALLSYMS_TOKENS)
+$(obj)/version-timestamp.o: $(wildcard $(objtree)/.vmlinux.kallsyms-tokens)
+endif
 CFLAGS_version-timestamp.o := -include include/generated/utsversion.h

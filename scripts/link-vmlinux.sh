@@ -61,8 +61,9 @@ vmlinux_link()
 	shift
 
 	if is_enabled CONFIG_LTO_CLANG || is_enabled CONFIG_X86_KERNEL_IBT ||
-	   is_enabled CONFIG_KLP_BUILD; then
-		# Use vmlinux.o instead of performing the slow LTO link again.
+	   is_enabled CONFIG_KLP_BUILD || is_enabled CONFIG_KALLSYMS_SINGLE_PASS; then
+		# Use vmlinux.o instead of performing the slow LTO link again,
+		# and for the kallsyms tables that only vmlinux.o has complete.
 		objs=vmlinux.o
 		libs=
 	else
@@ -158,6 +159,29 @@ sysmap_and_kallsyms()
 	kallsyms_sysmap=${1}.syms
 }
 
+# kallsyms tables generated from preliminary links of vmlinux, rather than
+# described by vmlinux.o (CONFIG_KALLSYMS_SINGLE_PASS)
+kallsyms_from_links()
+{
+	is_enabled CONFIG_KALLSYMS && ! is_enabled CONFIG_KALLSYMS_SINGLE_PASS
+}
+
+# Fill in the kallsyms tables that depend on all symbols of ${1}
+kallsyms_post_link()
+{
+	local kallsymopt=
+
+	if is_enabled CONFIG_KALLSYMS_ALL; then
+		kallsymopt="${kallsymopt} --all-symbols"
+	fi
+	if is_enabled CONFIG_64BIT || is_enabled CONFIG_RELOCATABLE; then
+		kallsymopt="${kallsymopt} --pc-relative"
+	fi
+
+	info KSYMS "${1}"
+	scripts/kallsyms --post-link ${kallsymopt} "${1}"
+}
+
 # Create map file with all symbols from ${1}
 mksysmap()
 {
@@ -212,12 +236,12 @@ case "${WARN_ON_UNUSED_TRACEPOINTS}" in
 	;;
 esac
 
-if is_enabled CONFIG_KALLSYMS; then
+if kallsyms_from_links; then
 	true > .tmp_vmlinux0.syms
 	kallsyms .tmp_vmlinux0.syms .tmp_vmlinux0.kallsyms
 fi
 
-if is_enabled CONFIG_KALLSYMS || is_enabled CONFIG_DEBUG_INFO_BTF; then
+if kallsyms_from_links || is_enabled CONFIG_DEBUG_INFO_BTF; then
 
 	# The kallsyms linking does not need debug symbols, but the BTF does.
 	if ! is_enabled CONFIG_DEBUG_INFO_BTF; then
@@ -238,7 +262,7 @@ if is_enabled CONFIG_DEBUG_INFO_BTF; then
 	btfids_vmlinux=.tmp_vmlinux1.BTF_ids
 fi
 
-if is_enabled CONFIG_KALLSYMS; then
+if kallsyms_from_links; then
 
 	# kallsyms support
 	# Generate section listing all symbols and add it into vmlinux
@@ -293,6 +317,10 @@ fi
 
 vmlinux_link "${VMLINUX}"
 
+if is_enabled CONFIG_KALLSYMS_SINGLE_PASS; then
+	kallsyms_post_link "${VMLINUX}"
+fi
+
 if is_enabled CONFIG_DEBUG_INFO_BTF; then
 	info BTFIDS ${VMLINUX}
 	if [ "${BTF_INLINE}" = "m" ]; then
@@ -315,7 +343,7 @@ if is_enabled CONFIG_BUILDTIME_TABLE_SORT; then
 fi
 
 # step a (see comment above)
-if is_enabled CONFIG_KALLSYMS; then
+if kallsyms_from_links; then
 	if ! cmp -s System.map "${kallsyms_sysmap}"; then
 		echo >&2 Inconsistent kallsyms data
 		echo >&2 'Try "make KALLSYMS_EXTRA_PASS=1" as a workaround'
