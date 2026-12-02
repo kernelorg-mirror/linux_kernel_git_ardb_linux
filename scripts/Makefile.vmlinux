@@ -9,6 +9,14 @@ include $(srctree)/scripts/Makefile.lib
 
 targets :=
 
+ifdef CONFIG_KALLSYMS_SINGLE_PASS
+# The objects built here are linked after vmlinux.o, so their names are
+# compressed with the token table of those of vmlinux.o.
+kallsyms-object := y
+kallsyms-object-args += --tokens=$(KALLSYMS_TOKENS)
+.vmlinux.export.o .builtin-dtbs.o: $(wildcard $(KALLSYMS_TOKENS))
+endif
+
 %.o: %.c FORCE
 	$(call if_changed_rule,cc_o_c)
 

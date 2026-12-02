@@ -473,6 +473,62 @@
 #endif
 
 /*
+ * kallsyms tables, with CONFIG_KALLSYMS_SINGLE_PASS: vmlinux.o and the objects
+ * that the final link adds to it describe their symbols in sections linked
+ * (SHF_LINK_ORDER) to the sections they are in, so the linker emits
+ * kallsyms_offsets[] and kallsyms_names[] in address order, and drops what it
+ * drops of the sections they describe. vmlinux.o has the token table of the
+ * names, and describes the symbols that link order cannot place, such as those
+ * of the linker script, which are sorted in after the link. What depends on
+ * the order of all symbols goes in the space reserved after kallsyms_num_syms,
+ * which is filled in after the link too. See scripts/kallsyms-obj.c.
+ */
+#ifdef CONFIG_KALLSYMS_SINGLE_PASS
+/* Those of the exit sections go where the exit sections go. */
+#ifdef RUNTIME_DISCARD_EXIT
+#define KALLSYMS_EXIT(table)	.kallsyms_exit_##table*
+#else
+#define KALLSYMS_EXIT(table)
+#endif
+#define KALLSYMS_NR_SYMS	(SIZEOF(.kallsyms_offsets) / 4)
+/*
+ * Those that link order cannot place follow those of the objects, in the same
+ * output sections, so that each table is one output section, from the offset
+ * kallsyms_lds_offset (an absolute symbol, not one inside the table).
+ */
+#define KALLSYMS_TABLES							\
+	.kallsyms_offsets : AT(ADDR(.kallsyms_offsets) - LOAD_OFFSET) {	\
+		kallsyms_offsets = .;					\
+		*(KALLSYMS_EXIT(offsets) .kallsyms_offsets*)		\
+		kallsyms_lds_offset = ABSOLUTE(. - kallsyms_offsets);	\
+		KEEP(*(.kallsyms_lds_offsets))				\
+	}								\
+	.kallsyms_names : AT(ADDR(.kallsyms_names) - LOAD_OFFSET) {	\
+		kallsyms_names = .;					\
+		*(KALLSYMS_EXIT(names) .kallsyms_names*)		\
+		KEEP(*(.kallsyms_lds_names))				\
+	}								\
+	. = ALIGN(4);							\
+	.kallsyms_tokens : AT(ADDR(.kallsyms_tokens) - LOAD_OFFSET) {	\
+		kallsyms_token_index = .;				\
+		KEEP(*(.kallsyms_token_index))				\
+		kallsyms_token_table = .;				\
+		KEEP(*(.kallsyms_token_table))				\
+	}								\
+	. = ALIGN(4);							\
+	.kallsyms_markers : AT(ADDR(.kallsyms_markers) - LOAD_OFFSET) {	\
+		kallsyms_num_syms = .;					\
+		LONG(KALLSYMS_NR_SYMS)					\
+		kallsyms_markers = .;					\
+		. += (KALLSYMS_NR_SYMS + 255) / 256 * 4;		\
+		kallsyms_seqs_of_names = .;				\
+		. += KALLSYMS_NR_SYMS * 3;				\
+	}
+#else
+#define KALLSYMS_TABLES
+#endif
+
+/*
  * Read only Data
  */
 #define RO_DATA(align)							\
@@ -551,6 +607,7 @@
 									\
 	KCFI_TRAPS							\
 									\
+	KALLSYMS_TABLES							\
 	RO_EXCEPTION_TABLE						\
 	NOTES								\
 	BTF								\
@@ -1074,7 +1131,8 @@
 #else
 #define EXIT_DISCARDS							\
 	EXIT_TEXT							\
-	EXIT_DATA
+	EXIT_DATA							\
+	*(.kallsyms_exit_*)
 #endif
 
 /*
