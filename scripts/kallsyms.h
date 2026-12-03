@@ -4,11 +4,14 @@
 
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 
 #include <array_size.h>
 #include "elf-parse.h"
+
+#define KSYM_NAME_LEN		512
 
 static inline bool string_starts_with(const char *s, const char *prefix)
 {
@@ -26,6 +29,8 @@ static inline bool string_ends_with(const char *s, const char *suffix)
 struct sysmap_symbol {
 	unsigned long long addr;
 	const char *name;
+	size_t index;		/* sysmap_read_rel() only: symbol table index */
+	unsigned int shndx;	/* sysmap_read_rel() only: section index */
 	char type;
 };
 
@@ -37,8 +42,13 @@ struct sysmap {
 	struct elf_file elf;	/* the mapping the names point into */
 };
 
+bool sysmap_omits(const char *name, char type);
 struct sysmap *sysmap_read(const char *path);
+struct sysmap *sysmap_read_rel(const char *path);
 void sysmap_write(const struct sysmap *map, FILE *out);
 void sysmap_free(struct sysmap *map);
+
+/* kallsyms-obj.c */
+int kallsyms_object(const char *path, bool all_symbols, bool pc_relative);
 
 #endif /* KALLSYMS_H */

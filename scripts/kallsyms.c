@@ -38,7 +38,6 @@
 
 #include "kallsyms.h"
 
-#define KSYM_NAME_LEN		512
 
 struct sym_entry {
 	unsigned long long addr;
@@ -64,6 +63,7 @@ static struct sym_entry **table;
 static unsigned int table_size, table_cnt;
 static int all_symbols;
 static int pc_relative;
+static int object_mode;
 
 /* A dynamic array of symbols, encoded by symbol index. */
 struct sym_arr {
@@ -114,7 +114,8 @@ static void usage(void)
 {
 	fprintf(stderr, "Usage: kallsyms [--all-symbols] [--pc-relative] [--sysmap=out.map]\n"
 			"                in out.bin > out.S\n"
-			"       kallsyms --sysmap=out.map vmlinux\n");
+			"       kallsyms --sysmap=out.map vmlinux\n"
+			"       kallsyms --object [--all-symbols] [--pc-relative] foo.o\n");
 	exit(1);
 }
 
@@ -798,6 +799,7 @@ int main(int argc, char **argv)
 		static const struct option long_options[] = {
 			{"all-symbols",     no_argument, &all_symbols,     1},
 			{"pc-relative",     no_argument, &pc_relative,     1},
+			{"object",          no_argument, &object_mode,     1},
 			{"sysmap",    required_argument, NULL,           's'},
 			{},
 		};
@@ -810,6 +812,12 @@ int main(int argc, char **argv)
 			sysmap = optarg;
 		else if (c != 0)
 			usage();
+	}
+
+	if (object_mode) {
+		if (sysmap || optind + 1 != argc)
+			usage();
+		return kallsyms_object(argv[optind], all_symbols, pc_relative);
 	}
 
 	if (optind + 2 != argc && !(sysmap && optind + 1 == argc))
