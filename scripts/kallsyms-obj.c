@@ -27,6 +27,18 @@
  *	linker script places after the others, and which the post-link pass
  *	sorts in. What foo.o describes already, e.g. before objtool or objcopy
  *	changed its symbols, is dropped and described anew.
+ *
+ * kallsyms --lds-source=OUT --lds=LDS [--all-symbols] [--pc-relative] vmlinux.o
+ *	[foo.o...]
+ *
+ *	Writes assembler source to OUT with the entries of .kallsyms_lds_offsets
+ *	and .kallsyms_lds_names for what no object can describe: the symbols
+ *	that the linker script LDS assigns addresses to, and the __start_ and
+ *	__stop_ symbols that the linker defines, which vmlinux.o does not
+ *	define. Also with the token table that suits all names that vmlinux.o,
+ *	the objects that the final link adds to it (foo.o) and OUT describe,
+ *	and room for kallsyms_names[] with them compressed with it. Reports
+ *	the symbols of vmlinux.o that no object describes.
  */
 
 #include <ctype.h>
@@ -675,6 +687,575 @@ int kallsyms_object(const char *path, bool all_symbols, bool pc_relative)
 	free(m);
 	free(e);
 	free(emptied);
+	sysmap_free(map);
+	return 0;
+}
+
+/* The token table */
+#define TOKEN_INDEX_SECTION	".kallsyms_token_index"
+#define TOKEN_TABLE_SECTION	".kallsyms_token_table"
+/* The room for kallsyms_names[], which the post-link pass fills in */
+#define NAMES_SPACE_SECTION	".kallsyms_space"
+/* For the names that take more bytes once the post-link pass types them */
+#define NAMES_SLACK		4096
+/* The types that the post-link pass may give symbols, for the token table */
+#define SYMBOL_TYPES		"AaBbCcDdGgIiNnPpRrSsTtUuVvWw"
+
+/* The token table: 256 NUL-terminated strings, one per byte value. */
+struct tokens {
+	const char *table;
+	size_t size;
+	const char *str[256];
+	size_t len[256];
+	/* The byte values of the tokens that start with each byte */
+	unsigned char by_first[256][256];
+	unsigned int nr_first[256];
+};
+
+static void index_tokens(struct tokens *t)
+{
+	size_t off = 0;
+	int i;
+
+	memset(t->nr_first, 0, sizeof(t->nr_first));
+	for (i = 0; i < 256; i++) {
+		unsigned char first;
+
+		if (off >= t->size) {
+			fprintf(stderr, "kallsyms: truncated token table\n");
+			exit(EXIT_FAILURE);
+		}
+		t->str[i] = t->table + off;
+		t->len[i] = strlen(t->str[i]);
+		off += t->len[i] + 1;
+		if (!t->len[i])
+			continue;
+		first = t->str[i][0];
+		t->by_first[first][t->nr_first[first]++] = i;
+	}
+}
+
+/*
+ * Encode a type and name with a token table, in as few tokens as it allows.
+ */
+static unsigned int encode(const unsigned char *raw, unsigned int len,
+			   unsigned char *out, const struct tokens *t)
+{
+	unsigned int cost[KSYM_NAME_LEN + 2], next[KSYM_NAME_LEN + 2];
+	unsigned char code[KSYM_NAME_LEN + 2];
+	unsigned int i, j, n = 0;
+
+	cost[len] = 0;
+	for (i = len; i-- > 0;) {
+		cost[i] = UINT32_MAX;
+		for (j = 0; j < t->nr_first[raw[i]]; j++) {
+			unsigned char c = t->by_first[raw[i]][j];
+			size_t l = t->len[c];
+
+			if (l > len - i || memcmp(raw + i, t->str[c], l) ||
+			    cost[i + l] == UINT32_MAX ||
+			    cost[i + l] + 1 >= cost[i])
+				continue;
+			cost[i] = cost[i + l] + 1;
+			next[i] = i + l;
+			code[i] = c;
+		}
+	}
+	if (cost[0] == UINT32_MAX) {
+		fprintf(stderr, "kallsyms: no tokens for %.*s\n",
+			(int)len - 1, raw + 1);
+		exit(EXIT_FAILURE);
+	}
+	for (i = 0; i < len; i = next[i])
+		out[n++] = code[i];
+	return n;
+}
+
+static char *read_file(const char *path, size_t *sizep)
+{
+	FILE *f = fopen(path, "rb");
+	long size = -1;
+	char *buf;
+
+	if (f && !fseek(f, 0, SEEK_END))
+		size = ftell(f);
+	if (size < 0 || fseek(f, 0, SEEK_SET)) {
+		perror(path);
+		exit(EXIT_FAILURE);
+	}
+	buf = xmalloc(size + 1);
+	if (fread(buf, 1, size, f) != (size_t)size) {
+		perror(path);
+		exit(EXIT_FAILURE);
+	}
+	buf[size] = '\0';
+	fclose(f);
+	*sizep = size;
+	return buf;
+}
+
+static void get_reloc(const void *p, uint64_t *offset, uint64_t *sym)
+{
+	if (is64) {
+		*offset = elf_parser.r8((uint64_t *)p);
+		*sym = elf_parser.r8((uint64_t *)((const char *)p + 8)) >> 32;
+	} else {
+		*offset = elf_parser.r((uint32_t *)p);
+		*sym = elf_parser.r((uint32_t *)((const char *)p + 4)) >> 8;
+	}
+}
+
+/* A symbol that the linker script, or the linker, defines. */
+struct lds_sym {
+	char *name;
+	bool provide;		/* only defined if referenced */
+};
+
+static bool ident_start(int c)
+{
+	return isalpha(c) || c == '_';
+}
+
+static bool ident_char(int c)
+{
+	return isalnum(c) || c == '_' || c == '.' || c == '$';
+}
+
+static bool lds_sym_listed(const struct lds_sym *ls, size_t n,
+			   const char *name, size_t len)
+{
+	size_t i;
+
+	for (i = 0; i < n; i++)
+		if (!strncmp(ls[i].name, name, len) && !ls[i].name[len])
+			return true;
+	return false;
+}
+
+static void add_lds_sym(struct lds_sym **ls, size_t *n, const char *name,
+			size_t len, bool provide)
+{
+	if (lds_sym_listed(*ls, *n, name, len))
+		return;
+	*ls = xrealloc(*ls, (*n + 1) * sizeof(**ls));
+	(*ls)[*n].name = xmalloc(len + 1);
+	memcpy((*ls)[*n].name, name, len);
+	(*ls)[*n].name[len] = '\0';
+	(*ls)[*n].provide = provide;
+	(*n)++;
+}
+
+/* Whether the assignment at @t + @i is in PROVIDE() or PROVIDE_HIDDEN(). */
+static bool in_provide(const char *t, size_t i)
+{
+	while (i && isspace(t[i - 1]))
+		i--;
+	if (!i || t[--i] != '(')
+		return false;
+	while (i && isspace(t[i - 1]))
+		i--;
+	return (i >= 7 && !strncmp(t + i - 7, "PROVIDE", 7)) ||
+	       (i >= 14 && !strncmp(t + i - 14, "PROVIDE_HIDDEN", 14));
+}
+
+/*
+ * The symbols that the preprocessed linker script assigns an address to:
+ * "sym = .;" or "sym = other;", also in PROVIDE() and the like, but not
+ * sizes or other absolute values, which kallsyms leaves out, and which a
+ * place-relative reference may not reach.
+ */
+static void parse_lds(const char *path, struct lds_sym **ls, size_t *n)
+{
+	size_t i, j, k, r, size;
+	char *t = read_file(path, &size);
+
+	for (i = 0; i < size;) {
+		if (t[i] == '/' && t[i + 1] == '*') {
+			const char *end = strstr(t + i + 2, "*/");
+
+			i = end ? (size_t)(end - t) + 2 : size;
+			continue;
+		}
+		if (t[i] == '"') {
+			const char *end = strchr(t + i + 1, '"');
+
+			i = end ? (size_t)(end - t) + 1 : size;
+			continue;
+		}
+		if (!ident_start(t[i]) || (i && ident_char(t[i - 1]))) {
+			i++;
+			continue;
+		}
+		for (j = i; ident_char(t[j]); j++)
+			;
+		for (k = j; isspace(t[k]); k++)
+			;
+		r = 0;
+		if (t[k] == '=' && t[k + 1] != '=') {
+			for (k++; isspace(t[k]); k++)
+				;
+			if (t[k] == '.' && !ident_char(t[k + 1]))
+				r = k + 1;
+			else if (ident_start(t[k]))
+				for (r = k; ident_char(t[r]); r++)
+					;
+			for (; r && isspace(t[r]); r++)
+				;
+			if (r && (t[r] == ';' || t[r] == ')'))
+				add_lds_sym(ls, n, t + i, j - i,
+					    in_provide(t, i));
+		}
+		i = j;
+	}
+	free(t);
+}
+
+static bool c_identifier(const char *s)
+{
+	if (!ident_start(*s))
+		return false;
+	for (; *s; s++)
+		if (!isalnum(*s) && *s != '_')
+			return false;
+	return true;
+}
+
+/*
+ * The symbols to describe that the final link defines rather than the
+ * objects: those that the linker script assigns addresses to, and the
+ * __start_ and __stop_ symbols of sections with C identifier names, unless
+ * vmlinux.o defines them, or they are PROVIDE()d and nothing refers to them.
+ */
+static struct lds_sym *lds_symbols(const struct elf_file *elf, const char *lds,
+				   size_t *count)
+{
+	struct lds_sym *ls = NULL;
+	size_t i, j, n = 0, size, *slots;
+	bool *defined, *referenced;
+
+	parse_lds(lds, &ls, &n);
+
+	for (i = 1; i < elf->nr_syms; i++) {
+		Elf_Sym *sym = elf_symbol(elf, i);
+		const char *name = elf->strtab + sym_name(sym), *sec = NULL;
+
+		if (sym_shndx(sym) != SHN_UNDEF)
+			continue;
+		if (string_starts_with(name, "__start_"))
+			sec = name + strlen("__start_");
+		else if (string_starts_with(name, "__stop_"))
+			sec = name + strlen("__stop_");
+		if (!sec || !c_identifier(sec))
+			continue;
+		for (j = 1; j < elf->shnum; j++)
+			if (!strcmp(elf_section_name(elf, elf_section(elf, j)),
+				    sec))
+				break;
+		if (j < elf->shnum)
+			add_lds_sym(&ls, &n, name, strlen(name), true);
+	}
+
+	/*
+	 * Look the names up in one pass over the symbol table, in a hash table
+	 * of their indices (plus one).
+	 */
+	for (size = 16; size < 2 * n; size *= 2)
+		;
+	slots = xcalloc(size, sizeof(*slots));
+	defined = xcalloc(n + 1, sizeof(*defined));
+	referenced = xcalloc(n + 1, sizeof(*referenced));
+	for (i = 0; i < n; i++) {
+		for (j = hash_str(ls[i].name) & (size - 1); slots[j];
+		     j = (j + 1) & (size - 1))
+			;
+		slots[j] = i + 1;
+	}
+	for (i = 1; i < elf->nr_syms; i++) {
+		Elf_Sym *sym = elf_symbol(elf, i);
+		const char *name = elf->strtab + sym_name(sym);
+
+		for (j = hash_str(name) & (size - 1); slots[j];
+		     j = (j + 1) & (size - 1)) {
+			size_t k = slots[j] - 1;
+
+			if (strcmp(ls[k].name, name))
+				continue;
+			if (sym_shndx(sym) != SHN_UNDEF)
+				defined[k] = true;
+			else if (sym_bind(sym) != STB_LOCAL)
+				referenced[k] = true;
+			break;
+		}
+	}
+
+	for (i = 0, j = 0; i < n; i++) {
+		if (sysmap_omits(ls[i].name, 'T') ||
+		    !name_fits(ls[i].name, true) || defined[i] ||
+		    (ls[i].provide && !referenced[i])) {
+			free(ls[i].name);
+			continue;
+		}
+		ls[j++] = ls[i];
+	}
+
+	free(referenced);
+	free(defined);
+	free(slots);
+	*count = j;
+	return ls;
+}
+
+/*
+ * Report the symbols of vmlinux.o that kallsyms wants, but that no object
+ * describes, e.g. those of objects that are not built with the rules that
+ * describe their symbols.
+ */
+static void check_described(const char *path, const struct sysmap *map,
+			    bool all_symbols)
+{
+	const struct elf_file *elf = &map->elf;
+	unsigned char *described = xcalloc(elf->nr_syms + 1, 1);
+	size_t i, j, missing = 0;
+
+	for (i = 1; i < elf->shnum; i++) {
+		Elf_Shdr *rel = elf_section(elf, i), *target;
+		const char *name;
+		size_t entsize;
+
+		if ((shdr_type(rel) != SHT_RELA && shdr_type(rel) != SHT_REL) ||
+		    !shdr_size(rel) || shdr_info(rel) >= elf->shnum)
+			continue;
+		target = elf_section(elf, shdr_info(rel));
+		name = elf_section_name(elf, target);
+		if (!string_starts_with(name, OFFSETS_PREFIX) &&
+		    !string_starts_with(name, EXIT_OFFSETS_PREFIX) &&
+		    strcmp(name, LDS_OFFSETS_SECTION))
+			continue;
+		entsize = shdr_entsize(rel);
+		for (j = 0; j < shdr_size(rel) / entsize; j++) {
+			uint64_t offset, sym;
+
+			get_reloc((const char *)elf->base + shdr_offset(rel) +
+				  j * entsize, &offset, &sym);
+			if (sym < elf->nr_syms)
+				described[sym] = 1;
+		}
+	}
+
+	for (i = 0; i < map->nr_syms; i++) {
+		const struct sysmap_symbol *s = &map->syms[i];
+
+		if (described[s->index] || !name_fits(s->name, false) ||
+		    !(symbol_wanted(elf, s, all_symbols) ||
+		      merged_symbol_wanted(elf, s, all_symbols)))
+			continue;
+		if (missing++ < 10)
+			fprintf(stderr, "kallsyms: %s: %s not described\n",
+				path, s->name);
+	}
+	if (missing)
+		fprintf(stderr, "kallsyms: %s: %zu symbols not described\n",
+			path, missing);
+	free(described);
+}
+
+/* The names to compress, uncompressed. */
+struct names {
+	unsigned char **recs;
+	unsigned int *lens;
+	size_t n, cap;
+};
+
+static void add_name(struct names *nm, const unsigned char *rec, size_t len)
+{
+	if (nm->n == nm->cap) {
+		nm->cap = nm->cap ? 2 * nm->cap : 4096;
+		nm->recs = xrealloc(nm->recs, nm->cap * sizeof(*nm->recs));
+		nm->lens = xrealloc(nm->lens, nm->cap * sizeof(*nm->lens));
+	}
+	nm->recs[nm->n] = xmalloc(len + 1);
+	memcpy(nm->recs[nm->n], rec, len);
+	nm->lens[nm->n++] = len;
+}
+
+/*
+ * Add the names that the object describes to @nm. Returns the number of those
+ * that the post-link pass types.
+ */
+static size_t gather_names(const struct elf_file *elf, struct names *nm)
+{
+	size_t i, late = 0;
+
+	for (i = 1; i < elf->shnum; i++) {
+		Elf_Shdr *shdr = elf_section(elf, i);
+		const char *name = elf_section_name(elf, shdr);
+		const char *p, *end;
+		bool lds;
+
+		if ((shdr_flags(shdr) & SHF_ALLOC) || !shdr_size(shdr) ||
+		    shdr_type(shdr) != SHT_PROGBITS)
+			continue;
+		lds = !strcmp(name, LDS_NAMES_SECTION);
+		if (!lds && !string_starts_with(name, NAMES_PREFIX) &&
+		    !string_starts_with(name, EXIT_NAMES_PREFIX))
+			continue;
+		p = (const char *)elf->base + shdr_offset(shdr);
+		end = p + shdr_size(shdr);
+		while (p < end) {
+			size_t len = strnlen(p, end - p);
+
+			add_name(nm, (const unsigned char *)p, len);
+			late += lds;
+			p += len + 1;
+		}
+	}
+	return late;
+}
+
+/* A symbol name for the assembler, quoted, so that the preprocessor leaves it. */
+static void put_asm_name(FILE *f, const char *name)
+{
+	fputc('"', f);
+	for (; *name; name++) {
+		if (*name == '"' || *name == '\\')
+			fputc('\\', f);
+		fputc(*name, f);
+	}
+	fputc('"', f);
+}
+
+static void put_asm_bytes(FILE *f, const unsigned char *p, size_t n)
+{
+	size_t i;
+
+	for (i = 0; i < n; i++)
+		fprintf(f, "%s%u", i % 16 ? ", " : i ? "\n\t.byte " : "\t.byte ",
+			p[i]);
+	if (n)
+		fputc('\n', f);
+}
+
+int kallsyms_lds_source(char **paths, int nr_paths, bool all_symbols,
+			bool pc_relative, const char *lds, const char *out)
+{
+	struct sysmap *map = sysmap_read_rel(paths[0]);
+	const struct elf_file *elf = &map->elf;
+	struct names nm = { 0 };
+	unsigned char **orig;
+	unsigned int *orig_lens;
+	struct lds_sym *ls;
+	size_t i, n, late, names_size = 0;
+	struct tokens t;
+	uint16_t idx[256];
+	char *table;
+	size_t table_size;
+	FILE *f;
+	int k;
+
+	set_byte_order(elf->base);
+	check_described(paths[0], map, all_symbols);
+	ls = lds_symbols(elf, lds, &n);
+
+	/*
+	 * All names that the tables may hold: those of vmlinux.o, of the
+	 * objects that the final link adds to it, and of the linker script,
+	 * with a type until the post-link pass knows.
+	 */
+	late = gather_names(elf, &nm);
+	for (k = 1; k < nr_paths; k++) {
+		struct sysmap *m = sysmap_read_rel(paths[k]);
+
+		late += gather_names(&m->elf, &nm);
+		sysmap_free(m);
+	}
+	for (i = 0; i < n; i++) {
+		unsigned char rec[KSYM_NAME_LEN + 1];
+
+		rec[0] = 'T';
+		memcpy(rec + 1, ls[i].name, strlen(ls[i].name));
+		add_name(&nm, rec, strlen(ls[i].name) + 1);
+	}
+	late += n;
+	add_name(&nm, (const unsigned char *)SYMBOL_TYPES,
+		 strlen(SYMBOL_TYPES));
+
+	/*
+	 * Choose the token table that suits them all, and leave room for them
+	 * all, encoded with it as the post-link pass encodes those that vmlinux
+	 * ends up with, which drops some, and gives some another type, which
+	 * may take more bytes to encode.
+	 */
+	orig = xmalloc(nm.n * sizeof(*orig));
+	orig_lens = xmalloc(nm.n * sizeof(*orig_lens));
+	for (i = 0; i < nm.n; i++) {
+		orig[i] = xmalloc(nm.lens[i]);
+		memcpy(orig[i], nm.recs[i], nm.lens[i]);
+		orig_lens[i] = nm.lens[i];
+	}
+	table = xmalloc(65536);
+	table_size = compress_names(nm.recs, nm.lens, nm.n, table, 65536, idx);
+	if (!table_size) {
+		fprintf(stderr, "kallsyms: token table too large\n");
+		exit(EXIT_FAILURE);
+	}
+	t.table = table;
+	t.size = table_size;
+	index_tokens(&t);
+	/* All but the one with the types */
+	for (i = 0; i + 1 < nm.n; i++) {
+		unsigned char rec[KSYM_NAME_LEN + 2];
+		size_t len = encode(orig[i], orig_lens[i], rec, &t);
+
+		names_size += len + (len > 0x7f ? 2 : 1);
+	}
+	for (i = 0; i < nm.n; i++)
+		free(orig[i]);
+	free(orig_lens);
+	free(orig);
+	names_size += late + NAMES_SLACK;
+
+	f = fopen(out, "w");
+	if (!f) {
+		perror(out);
+		exit(EXIT_FAILURE);
+	}
+	fprintf(f, "/* Generated by scripts/kallsyms --lds-source */\n\n");
+
+	fprintf(f, "\t.section %s, \"a\"\n\t.balign 2\n", TOKEN_INDEX_SECTION);
+	for (i = 0; i < 256; i++)
+		fprintf(f, "%s%u", i % 8 ? ", " : i ? "\n\t.short " : "\t.short ",
+			idx[i]);
+	fprintf(f, "\n\n\t.section %s, \"a\"\n", TOKEN_TABLE_SECTION);
+	put_asm_bytes(f, (const unsigned char *)table, table_size);
+
+	fprintf(f, "\n\t.section %s, \"a\"\n\t.balign 4\n", LDS_OFFSETS_SECTION);
+	for (i = 0; i < n; i++) {
+		fprintf(f, "\t.long ");
+		put_asm_name(f, ls[i].name);
+		fprintf(f, "%s\n", pc_relative ? " - ." : "");
+	}
+	fprintf(f, "\n\t.section %s, \"\"\n", LDS_NAMES_SECTION);
+	for (i = 0; i < n; i++) {
+		fprintf(f, "\t.byte %u\n", 'T');
+		put_asm_bytes(f, (const unsigned char *)ls[i].name,
+			      strlen(ls[i].name) + 1);
+	}
+
+	fprintf(f, "\n\t.section %s, \"a\"\n\t.fill %zu, 1, 0\n",
+		NAMES_SPACE_SECTION, names_size);
+
+	if (ferror(f) || fclose(f)) {
+		perror(out);
+		exit(EXIT_FAILURE);
+	}
+	for (i = 0; i < nm.n; i++)
+		free(nm.recs[i]);
+	free(nm.recs);
+	free(nm.lens);
+	free(table);
+	for (i = 0; i < n; i++)
+		free(ls[i].name);
+	free(ls);
 	sysmap_free(map);
 	return 0;
 }

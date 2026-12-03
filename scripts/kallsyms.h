@@ -48,7 +48,14 @@ struct sysmap *sysmap_read_rel(const char *path);
 void sysmap_write(const struct sysmap *map, FILE *out);
 void sysmap_free(struct sysmap *map);
 
+/* kallsyms.c */
+size_t compress_names(unsigned char **names, unsigned int *lens,
+		      unsigned int n, char *tokens, size_t size,
+		      uint16_t *index);
+
 /* kallsyms-obj.c */
 int kallsyms_object(const char *path, bool all_symbols, bool pc_relative);
+int kallsyms_lds_source(char **paths, int nr_paths, bool all_symbols,
+			bool pc_relative, const char *lds, const char *out);
 
 #endif /* KALLSYMS_H */
