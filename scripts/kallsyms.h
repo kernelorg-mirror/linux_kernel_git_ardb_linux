@@ -57,5 +57,6 @@ size_t compress_names(unsigned char **names, unsigned int *lens,
 int kallsyms_object(const char *path, bool all_symbols, bool pc_relative);
 int kallsyms_lds_source(char **paths, int nr_paths, bool all_symbols,
 			bool pc_relative, const char *lds, const char *out);
+int kallsyms_post_link(const char *path, bool all_symbols, bool pc_relative);
 
 #endif /* KALLSYMS_H */

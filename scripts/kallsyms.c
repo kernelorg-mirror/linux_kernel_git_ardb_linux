@@ -64,6 +64,7 @@ static unsigned int table_size, table_cnt;
 static int all_symbols;
 static int pc_relative;
 static int object_mode;
+static int post_link;
 
 /* A dynamic array of symbols, encoded by symbol index. */
 struct sym_arr {
@@ -117,7 +118,8 @@ static void usage(void)
 			"       kallsyms --sysmap=out.map vmlinux\n"
 			"       kallsyms --object [--all-symbols] [--pc-relative] foo.o\n"
 			"       kallsyms --lds-source=out.S --lds=vmlinux.lds [--all-symbols]\n"
-			"                [--pc-relative] vmlinux.o [foo.o...]\n");
+			"                [--pc-relative] vmlinux.o [foo.o...]\n"
+			"       kallsyms --post-link [--all-symbols] [--pc-relative] vmlinux\n");
 	exit(1);
 }
 
@@ -846,6 +848,7 @@ int main(int argc, char **argv)
 			{"all-symbols",     no_argument, &all_symbols,     1},
 			{"pc-relative",     no_argument, &pc_relative,     1},
 			{"object",          no_argument, &object_mode,     1},
+			{"post-link",       no_argument, &post_link,       1},
 			{"sysmap",    required_argument, NULL,           's'},
 			{"lds",       required_argument, NULL,           'l'},
 			{"lds-source", required_argument, NULL,          'L'},
@@ -869,16 +872,19 @@ int main(int argc, char **argv)
 	if (!lds != !lds_source)
 		usage();
 
-	if (object_mode || lds_source) {
-		if ((object_mode && lds_source) || sysmap || optind + 1 > argc ||
-		    (object_mode && optind + 1 != argc))
+	if (object_mode + post_link + !!lds_source) {
+		if (object_mode + post_link + !!lds_source != 1 || sysmap ||
+		    optind + 1 > argc || (!lds_source && optind + 1 != argc))
 			usage();
 		if (object_mode)
 			return kallsyms_object(argv[optind], all_symbols,
 					       pc_relative);
-		return kallsyms_lds_source(argv + optind, argc - optind,
-					   all_symbols, pc_relative,
-					   lds, lds_source);
+		if (lds_source)
+			return kallsyms_lds_source(argv + optind, argc - optind,
+						   all_symbols, pc_relative,
+						   lds, lds_source);
+		return kallsyms_post_link(argv[optind], all_symbols,
+					  pc_relative);
 	}
 
 	if (optind + 2 != argc && !(sysmap && optind + 1 == argc))

@@ -39,6 +39,14 @@
  *	the objects that the final link adds to it (foo.o) and OUT describe,
  *	and room for kallsyms_names[] with them compressed with it. Reports
  *	the symbols of vmlinux.o that no object describes.
+ *
+ * kallsyms --post-link [--all-symbols] [--pc-relative] vmlinux
+ *
+ *	Types the latter as nm does in vmlinux, drops those that kallsyms
+ *	leaves out, sorts them in, compresses the names into kallsyms_names[],
+ *	and fills in what depends on the order of all symbols, in the space
+ *	that the linker script reserves after kallsyms_num_syms:
+ *	kallsyms_markers[] and kallsyms_seqs_of_names[].
  */
 
 #include <ctype.h>
@@ -1257,5 +1265,503 @@ int kallsyms_lds_source(char **paths, int nr_paths, bool all_symbols,
 		free(ls[i].name);
 	free(ls);
 	sysmap_free(map);
+	return 0;
+}
+
+/* Append a ULEB128 length of up to two bytes. */
+static size_t put_length(unsigned char *p, size_t len)
+{
+	if (len <= 0x7f) {
+		p[0] = len;
+		return 1;
+	}
+	p[0] = (len & 0x7f) | 0x80;
+	p[1] = len >> 7;
+	return 2;
+}
+
+static bool weak_type(char type)
+{
+	return type == 'w' || type == 'W' || type == 'v' || type == 'V';
+}
+
+/* A symbol of vmlinux as the kallsyms tables have it. */
+struct table_sym {
+	unsigned long long addr;
+	char *name;
+	unsigned int idx;
+	char type;
+	char obj_type;		/* in the object, if weak */
+	bool drop;
+};
+
+/*
+ * The order of the link-time kallsyms: by address, then the weak symbols,
+ * the "linker script provide" ones and those with more leading underscores
+ * last, then by name.
+ */
+static int compare_addr(const void *a, const void *b)
+{
+	const struct table_sym *sa = a, *sb = b;
+	int wa, wb;
+
+	if (sa->addr != sb->addr)
+		return sa->addr < sb->addr ? -1 : 1;
+
+	wa = sa->type == 'w' || sa->type == 'W';
+	wb = sb->type == 'w' || sb->type == 'W';
+	if (wa != wb)
+		return wa - wb;
+
+	wa = maybe_provide_symbol(sa->name);
+	wb = maybe_provide_symbol(sb->name);
+	if (wa != wb)
+		return wa - wb;
+
+	wa = strspn(sa->name, "_");
+	wb = strspn(sb->name, "_");
+	if (wa != wb)
+		return wa - wb;
+
+	return strcmp(sa->name, sb->name);
+}
+
+/* By name, then by address, then in table order, for the name index. */
+static int compare_name(const void *a, const void *b)
+{
+	const struct table_sym *sa = *(struct table_sym * const *)a;
+	const struct table_sym *sb = *(struct table_sym * const *)b;
+	int ret = strcmp(sa->name, sb->name);
+
+	if (ret)
+		return ret;
+	if (sa->addr != sb->addr)
+		return sa->addr < sb->addr ? -1 : 1;
+	return sa->idx < sb->idx ? -1 : sa->idx > sb->idx;
+}
+
+/* Likewise, but with the weak definitions in the objects last. */
+static int compare_name_weak(const void *a, const void *b)
+{
+	const struct table_sym *sa = *(struct table_sym * const *)a;
+	const struct table_sym *sb = *(struct table_sym * const *)b;
+	int ret = strcmp(sa->name, sb->name);
+
+	if (ret)
+		return ret;
+	if (sa->addr != sb->addr)
+		return sa->addr < sb->addr ? -1 : 1;
+	if (weak_type(sa->obj_type) != weak_type(sb->obj_type))
+		return weak_type(sa->obj_type) ? 1 : -1;
+	return sa->idx < sb->idx ? -1 : sa->idx > sb->idx;
+}
+
+static Elf_Shdr *find_section(void *base, const char *name)
+{
+	Elf_Ehdr *ehdr = base;
+	const char *shdrs = (const char *)base + ehdr_shoff(ehdr);
+	unsigned int shentsize = ehdr_shentsize(ehdr);
+	unsigned int shnum = ehdr_shnum(ehdr), shstrndx = ehdr_shstrndx(ehdr);
+	const char *shstrtab;
+	unsigned int i;
+
+	if (shnum == SHN_UNDEF)
+		shnum = shdr_size((Elf_Shdr *)shdrs);
+	if (shstrndx == SHN_XINDEX)
+		shstrndx = shdr_link((Elf_Shdr *)shdrs);
+	shstrtab = (const char *)base +
+		   shdr_offset((Elf_Shdr *)(shdrs + shstrndx * shentsize));
+
+	for (i = 0; i < shnum; i++) {
+		Elf_Shdr *shdr = (Elf_Shdr *)(shdrs + (size_t)i * shentsize);
+
+		if (!strcmp(shstrtab + shdr_name(shdr), name))
+			return shdr;
+	}
+	fprintf(stderr, "kallsyms: no %s section\n", name);
+	exit(EXIT_FAILURE);
+}
+
+/*
+ * Weak definitions that the objects of the final link override, whose
+ * entries refer to the definition that won: entries of a weak symbol that
+ * repeat both the name and the address of another. Others may do so, e.g.
+ * constants that the linker merged.
+ */
+static size_t drop_duplicates(struct table_sym *syms, size_t n,
+			      struct table_sym **by_name)
+{
+	size_t i, dropped = 0;
+	struct table_sym *prev = NULL;
+
+	for (i = 0; i < n; i++)
+		by_name[i] = &syms[i];
+	qsort(by_name, n, sizeof(*by_name), compare_name_weak);
+	for (i = 0; i < n; i++) {
+		if (by_name[i]->drop)
+			continue;
+		if (prev && by_name[i]->addr == prev->addr &&
+		    weak_type(by_name[i]->obj_type) &&
+		    !strcmp(by_name[i]->name, prev->name)) {
+			by_name[i]->drop = true;
+			dropped++;
+			continue;
+		}
+		prev = by_name[i];
+	}
+	return dropped;
+}
+
+/* The value of symbol @name in the symbol table of @base. */
+static uint64_t symbol_value(void *base, const char *name, const char *path)
+{
+	Elf_Ehdr *ehdr = base;
+	const char *shdrs = (const char *)base + ehdr_shoff(ehdr);
+	Elf_Shdr *symtab = find_section(base, ".symtab");
+	Elf_Shdr *strtab = (Elf_Shdr *)(shdrs + (size_t)shdr_link(symtab) *
+					ehdr_shentsize(ehdr));
+	const char *strs = (const char *)base + shdr_offset(strtab);
+	size_t i, entsize = shdr_entsize(symtab);
+
+	for (i = 1; i < shdr_size(symtab) / entsize; i++) {
+		Elf_Sym *sym = (Elf_Sym *)((char *)base + shdr_offset(symtab) +
+					   i * entsize);
+
+		if (!strcmp(strs + sym_name(sym), name))
+			return sym_value(sym);
+	}
+	fprintf(stderr, "kallsyms: %s: no %s\n", path, name);
+	exit(EXIT_FAILURE);
+}
+
+/* A table in an output section of its own. */
+struct region {
+	unsigned char *data;
+	size_t size;
+};
+
+static void region_init(struct region *r, void *base, Elf_Shdr *shdr)
+{
+	r->data = (unsigned char *)base + shdr_offset(shdr);
+	r->size = shdr_size(shdr);
+}
+
+static unsigned char *region_read(const struct region *r)
+{
+	unsigned char *buf = xmalloc(r->size + 1);
+
+	memcpy(buf, r->data, r->size);
+	return buf;
+}
+
+static void region_write(const struct region *r, const unsigned char *buf)
+{
+	memcpy(r->data, buf, r->size);
+}
+
+static int compare_sysmap_names(const void *a, const void *b)
+{
+	const struct sysmap_symbol *sa = a, *sb = b;
+
+	return strcmp(sa->name, sb->name);
+}
+
+/* The type that nm gives the symbol in vmlinux, or 0 if it lists none. */
+static char vmlinux_type(const struct table_sym *s, const struct sysmap *map)
+{
+	struct sysmap_symbol key = { .name = s->name }, *found;
+
+	found = bsearch(&key, map->syms, map->nr_syms, sizeof(key),
+			compare_sysmap_names);
+	if (!found)
+		return 0;
+	/* Several symbols of the name, if local: find the one at the address */
+	while (found > map->syms && !strcmp(found[-1].name, s->name))
+		found--;
+	for (; found < map->syms + map->nr_syms &&
+	       !strcmp(found->name, s->name); found++)
+		if (found->addr == s->addr)
+			return found->type;
+	return 0;
+}
+
+/*
+ * Type the symbols of the linker script as nm does in vmlinux, and decide
+ * whether kallsyms keeps them, as the link-time kallsyms would.
+ */
+static bool type_lds_sym(struct table_sym *s, const struct sysmap *map,
+			 bool all_symbols, const unsigned long long ranges[4])
+{
+	char type = vmlinux_type(s, map);
+
+	if (!type || type == 'u' || type == 'n' || toupper(type) == 'A')
+		return false;
+	s->type = type;
+
+	if (all_symbols || string_starts_with(s->name, "__start_") ||
+	    string_starts_with(s->name, "__stop_"))
+		return true;
+	/* Between _stext and _etext, or _sinittext and _einittext */
+	if ((s->addr == ranges[1] && strcmp(s->name, "_etext")) ||
+	    (s->addr == ranges[3] && strcmp(s->name, "_einittext")))
+		return false;
+	return (s->addr >= ranges[0] && s->addr <= ranges[1]) ||
+	       (s->addr >= ranges[2] && s->addr <= ranges[3]);
+}
+
+static void text_ranges(const struct sysmap *map, unsigned long long r[4])
+{
+	static const char *const names[4] = {
+		"_stext", "_etext", "_sinittext", "_einittext"
+	};
+	size_t i, j;
+
+	for (i = 0; i < 4; i++) {
+		r[i] = 0;
+		for (j = 0; j < map->nr_syms; j++)
+			if (!strcmp(map->syms[j].name, names[i]))
+				r[i] = map->syms[j].addr;
+	}
+}
+
+/*
+ * The tables have room for every symbol that the objects and the linker script
+ * describe, so the symbols that were dropped leave entries over at the end.
+ * The kernel only looks at the first kallsyms_num_syms of them, but tools that
+ * re-sort the tables with their names, such as FG-KASLR loaders, expect sorted
+ * tables with one name record per entry. Make the entries left over entries
+ * for the last symbol, at @last, with name records of zeros that use up as
+ * much as they can of the rest of the names, @size - @pos bytes of @names.
+ */
+static void fill_tail(unsigned char *offsets, size_t total, size_t n,
+		      uint64_t offsets_addr, bool pc_relative, uint64_t last,
+		      unsigned char *names, size_t pos, size_t size,
+		      const char *path)
+{
+	size_t i, rest = size - pos, len;
+
+	if (n == total)
+		return;
+	for (i = n; i < total; i++) {
+		uint64_t val = last;
+
+		if (pc_relative)
+			val -= offsets_addr + 4 * i;
+		elf_parser.w(val, (uint32_t *)(offsets + 4 * i));
+	}
+	/*
+	 * A record takes 1 to 0x80 bytes with a one-byte length, or 0x82 to
+	 * 0x4001 with a two-byte one (as the kernel decodes a record length
+	 * with the top bit set): never 0x81. What the records cannot use up
+	 * stays zeros.
+	 */
+	if (rest < total - n) {
+		fprintf(stderr, "kallsyms: %s: %zu bytes of names left for %zu entries\n",
+			path, rest, total - n);
+		return;
+	}
+	if (rest > (total - n) * 0x4001)
+		rest = (total - n) * 0x4001;
+	for (i = n; i < total; i++) {
+		size_t left = total - i, rec = rest - (left - 1);
+
+		if (rec > 0x4001)
+			rec = 0x4001;
+		if (rec == 0x81)
+			rec = 0x80;
+		/* Leave the last record something that can be encoded. */
+		if (left == 2 && rest - rec == 0x81)
+			rec--;
+		len = rec <= 0x80 ? rec - 1 : rec - 2;
+		pos += put_length(names + pos, len);
+		memset(names + pos, 0, len);
+		pos += len;
+		rest -= rec;
+	}
+}
+
+int kallsyms_post_link(const char *path, bool all_symbols, bool pc_relative)
+{
+	Elf_Shdr *offsets_shdr, *names_shdr, *markers_shdr, *tokens_shdr;
+	Elf_Shdr *raw_shdr;
+	unsigned char *offsets, *markers, *seqs, *buf;
+	size_t size, pos, i, j, n, nr_obj, nr_markers, dropped, unsorted = 0;
+	size_t names_size, markers_size, offsets_size, raw_size, missing = 0;
+	const char *raw;
+	struct table_sym *syms, **by_name;
+	unsigned long long ranges[4];
+	struct region off_r, names_r;
+	struct tokens tokens;
+	uint64_t offsets_addr;
+	struct sysmap *map;
+	void *base;
+
+	base = elf_map(path, &size, (1 << ET_EXEC) | (1 << ET_DYN));
+	if (!base)
+		exit(EXIT_FAILURE);
+	set_byte_order(base);
+
+	offsets_shdr = find_section(base, ".kallsyms_offsets");
+	names_shdr = find_section(base, ".kallsyms_names");
+	markers_shdr = find_section(base, ".kallsyms_markers");
+	tokens_shdr = find_section(base, ".kallsyms_tokens");
+	raw_shdr = find_section(base, ".kallsyms_raw_names");
+	region_init(&off_r, base, offsets_shdr);
+	region_init(&names_r, base, names_shdr);
+	offsets = region_read(&off_r);
+	raw = (const char *)base + shdr_offset(raw_shdr);
+	raw_size = shdr_size(raw_shdr);
+	markers = (unsigned char *)base + shdr_offset(markers_shdr);
+	offsets_addr = shdr_addr(offsets_shdr);
+	offsets_size = off_r.size;
+	names_size = names_r.size;
+	markers_size = shdr_size(markers_shdr);
+
+	/* The token index, then the table. */
+	tokens.table = (const char *)base + shdr_offset(tokens_shdr) + 512;
+	tokens.size = shdr_size(tokens_shdr) - 512;
+	index_tokens(&tokens);
+
+	/* The count, then the markers and the name index of that many. */
+	n = elf_parser.r((uint32_t *)markers);
+	nr_markers = (n + 255) / 256;
+	if (offsets_size != 4 * n ||
+	    markers_size != 4 + 4 * nr_markers + 3 * n) {
+		fprintf(stderr, "kallsyms: %s: %zu symbols do not fit %zu+%zu bytes\n",
+			path, n, offsets_size, markers_size);
+		exit(EXIT_FAILURE);
+	}
+	seqs = markers + 4 + 4 * nr_markers;
+
+	/* The uncompressed names, in the order of the entries */
+	syms = xcalloc(n, sizeof(*syms));
+	for (i = 0, pos = 0; i < n && pos < raw_size; i++) {
+		int32_t val = elf_parser.r((uint32_t *)(offsets + 4 * i));
+		size_t len = strnlen(raw + pos, raw_size - pos);
+
+		syms[i].addr = pc_relative ? offsets_addr + 4 * i + (int64_t)val :
+					     (uint32_t)val;
+		syms[i].idx = i;
+		syms[i].type = len ? raw[pos] : 0;
+		syms[i].obj_type = syms[i].type;
+		syms[i].name = xstrndup(raw + pos + !!len, len - !!len);
+		pos += len + 1;
+	}
+	if (i != n || pos != raw_size) {
+		fprintf(stderr, "kallsyms: %s: names do not match offsets\n",
+			path);
+		exit(EXIT_FAILURE);
+	}
+
+	/* The symbols of the linker script, as vmlinux has them. */
+	map = sysmap_read(path);
+	qsort(map->syms, map->nr_syms, sizeof(*map->syms),
+	      compare_sysmap_names);
+	text_ranges(map, ranges);
+	nr_obj = symbol_value(base, "kallsyms_lds_offset", path) / 4;
+	for (i = 0; i < n; i++) {
+		if (i < nr_obj) {
+			/*
+			 * The binding in vmlinux, which differs from that in
+			 * the objects for e.g. hidden symbols, which the final
+			 * link makes local, and weak ones that it makes strong.
+			 * The rest of the type stays that of the input section,
+			 * not the output section.
+			 */
+			char type = vmlinux_type(&syms[i], map);
+
+			/* vmlinux has the symbol at that address too. */
+			if (!type && missing++ < 10)
+				fprintf(stderr, "kallsyms: %s: no %s at %#llx\n",
+					path, syms[i].name, syms[i].addr);
+			if (type && (toupper(type) == toupper(syms[i].type) ||
+				     (weak_type(syms[i].type) && !weak_type(type))))
+				syms[i].type = type;
+		} else if (!type_lds_sym(&syms[i], map, all_symbols, ranges)) {
+			syms[i].drop = true;
+		}
+	}
+	if (missing) {
+		fprintf(stderr, "kallsyms: %s: names do not match offsets\n",
+			path);
+		exit(EXIT_FAILURE);
+	}
+
+	by_name = xmalloc(n * sizeof(*by_name));
+	dropped = drop_duplicates(syms, n, by_name);
+	for (i = 0, j = 0; i < n; i++) {
+		if (syms[i].drop) {
+			free(syms[i].name);
+			continue;
+		}
+		if (j && syms[i].addr < syms[j - 1].addr)
+			unsorted++;
+		syms[j++] = syms[i];
+	}
+
+	/*
+	 * Link order puts the symbols of the objects in address order, as long
+	 * as the output sections are in address order, but those of the linker
+	 * script come last: sort them in, breaking ties as the link-time
+	 * kallsyms did.
+	 */
+	qsort(syms, j, sizeof(*syms), compare_addr);
+	n = j;
+
+	memset(offsets, 0, offsets_size);
+	buf = xcalloc(1, names_size + 1);
+	for (i = 0, pos = 0; i < n; i++) {
+		unsigned char rec[KSYM_NAME_LEN + 2], str[KSYM_NAME_LEN + 2];
+		uint64_t val = syms[i].addr;
+		size_t len;
+
+		if (pc_relative)
+			val -= offsets_addr + 4 * i;
+		elf_parser.w(val, (uint32_t *)(offsets + 4 * i));
+
+		str[0] = syms[i].type;
+		strcpy((char *)str + 1, syms[i].name);
+		len = encode(str, strlen(syms[i].name) + 1, rec, &tokens);
+		if (pos + len + 2 > names_size) {
+			fprintf(stderr, "kallsyms: %s: names do not fit\n",
+				path);
+			exit(EXIT_FAILURE);
+		}
+		if (!(i & 0xff))
+			elf_parser.w(pos, (uint32_t *)(markers + 4 + 4 * (i >> 8)));
+		pos += put_length(buf + pos, len);
+		memcpy(buf + pos, rec, len);
+		pos += len;
+		syms[i].idx = i;
+	}
+	fill_tail(offsets, offsets_size / 4, n, offsets_addr, pc_relative,
+		  syms[n - 1].addr, buf, pos, names_size, path);
+	region_write(&off_r, offsets);
+	region_write(&names_r, buf);
+	elf_parser.w(n, (uint32_t *)markers);
+
+	for (i = 0; i < n; i++)
+		by_name[i] = &syms[i];
+	qsort(by_name, n, sizeof(*by_name), compare_name);
+	for (i = 0; i < n; i++) {
+		unsigned int seq = by_name[i]->idx;
+
+		seqs[3 * i + 0] = seq >> 16;
+		seqs[3 * i + 1] = seq >> 8;
+		seqs[3 * i + 2] = seq;
+	}
+
+	if (getenv("KALLSYMS_DEBUG"))
+		fprintf(stderr, "kallsyms: %s: %zu symbols, %zu dropped, %zu sorted\n",
+			path, n, dropped, unsorted);
+
+	for (i = 0; i < n; i++)
+		free(syms[i].name);
+	free(buf);
+	free(offsets);
+	free(by_name);
+	free(syms);
+	sysmap_free(map);
+	elf_unmap(base, size);
 	return 0;
 }
