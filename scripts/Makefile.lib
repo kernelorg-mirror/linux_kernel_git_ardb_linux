@@ -262,10 +262,24 @@ quiet_cmd_save_c_flags =
       cmd_save_c_flags = printf '\n%s\n' 'saved_c_flags_$@ := $(call escsq,$(saved_c_flags))' >> $(dot-target).cmd
 endif
 
+ifdef CONFIG_KALLSYMS_SINGLE_PASS
+# Describe the symbols of built-in objects for kallsyms, after objtool has
+# added its own. With LTO, which leaves most of them LLVM IR, vmlinux.o
+# describes its symbols instead.
+kallsyms-object = $(if $(CONFIG_LTO_CLANG),,$(part-of-builtin))
+kallsyms-object-args = $(if $(CONFIG_KALLSYMS_ALL),--all-symbols) \
+	$(if $(CONFIG_64BIT)$(CONFIG_RELOCATABLE),--pc-relative)
+cmd_kallsyms_object = $(if $(kallsyms-object), ; \
+	$(objtree)/scripts/kallsyms --object $(kallsyms-object-args) $@)
+cmd_gen_kallsymsdep = $(if $(kallsyms-object), \
+	{ echo ; echo '$@: $$(wildcard $(objtree)/scripts/kallsyms)' ; } >> $(dot-target).cmd)
+endif
+
 quiet_cmd_cc_o_c = CC $(quiet_modtag)  $@
       cmd_cc_o_c = $(CC) $(c_flags) -c -o $@ $< \
 		$(cmd_ld_single) \
-		$(cmd_objtool)
+		$(cmd_objtool) \
+		$(cmd_kallsyms_object)
 
 define rule_cc_o_c
 	$(call cmd_and_fixdep,cc_o_c)
@@ -273,17 +287,20 @@ define rule_cc_o_c
 	$(call cmd,checksrc)
 	$(call cmd,checkdoc)
 	$(call cmd,gen_objtooldep)
+	$(call cmd,gen_kallsymsdep)
 	$(call cmd,gen_symversions_c)
 	$(call cmd,record_mcount)
 	$(call cmd,warn_shared_object)
 endef
 
 quiet_cmd_as_o_S = AS $(quiet_modtag)  $@
-      cmd_as_o_S = $(CC) $(a_flags) -c -o $@ $< $(cmd_objtool)
+      cmd_as_o_S = $(CC) $(a_flags) -c -o $@ $< $(cmd_objtool) \
+		$(cmd_kallsyms_object)
 
 define rule_as_o_S
 	$(call cmd_and_fixdep,as_o_S)
 	$(call cmd,gen_objtooldep)
+	$(call cmd,gen_kallsymsdep)
 	$(call cmd,gen_symversions_S)
 	$(call cmd,warn_shared_object)
 endef
@@ -331,7 +348,8 @@ quiet_cmd_ar = AR      $@
 # ---------------------------------------------------------------------------
 
 quiet_cmd_objcopy = OBJCOPY $@
-cmd_objcopy = $(OBJCOPY) $(OBJCOPYFLAGS) $(OBJCOPYFLAGS_$(@F)) $< $@
+cmd_objcopy = $(OBJCOPY) $(OBJCOPYFLAGS) $(OBJCOPYFLAGS_$(@F)) $< $@ \
+	$(if $(filter %.o,$@),$(cmd_kallsyms_object))
 
 # Gzip, for the kernel image
 # ---------------------------------------------------------------------------

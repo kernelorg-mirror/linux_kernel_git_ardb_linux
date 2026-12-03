@@ -19,6 +19,9 @@
  */
 #define BSS_FIRST_SECTIONS *(.bss..swapper_pg_dir)
 
+/* The exit sections are kept until run time, so their kallsyms entries too. */
+#define KALLSYMS_EXIT(table)	.kallsyms_exit_##table*
+
 #include <asm-generic/vmlinux.lds.h>
 #include "image-vars.h"
 

@@ -773,6 +773,9 @@ static const char *const section_white_list[] =
 	"__llvm_covfun",
 	"__llvm_covmap",
 	".klp.symid",			/* objtool --klp-symids */
+	".kallsyms_names*",		/* kallsyms, uncompressed names */
+	".kallsyms_exit_names*",
+	".kallsyms_lds_names",
 	NULL
 };
 

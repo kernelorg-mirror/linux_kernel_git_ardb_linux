@@ -25,6 +25,8 @@ SECTIONS
     *(.note.*)
     *(.rel.*)
     *(.printk_index)
+    /* kallsyms of the EFI stub objects */
+    *(.kallsyms_*)
     /*
      * Discard any r/w data - this produces a link error if we have any,
      * which is required for PIC decompression.  Local data generates

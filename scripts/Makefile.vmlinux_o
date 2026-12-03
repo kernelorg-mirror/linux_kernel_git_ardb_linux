@@ -64,13 +64,26 @@ quiet_cmd_ld_vmlinux.o = LD      $@
 	$(addprefix -T , $(initcalls-lds)) \
 	--whole-archive vmlinux.a --no-whole-archive \
 	--start-group $(KBUILD_VMLINUX_LIBS) --end-group \
-	$(cmd_objtool)
+	$(cmd_objtool) \
+	$(cmd_kallsyms_vmlinux_o)
+
+# If vmlinux is linked from vmlinux.o (see scripts/link-vmlinux.sh), describe
+# the symbols of vmlinux.o for kallsyms, after objtool, which may have added
+# some: again, or for the first time with LTO, whose objects are LLVM IR.
+ifdef CONFIG_KALLSYMS_SINGLE_PASS
+ifneq ($(CONFIG_X86_KERNEL_IBT)$(CONFIG_KLP_BUILD)$(CONFIG_LTO_CLANG),)
+cmd_kallsyms_vmlinux_o = ; $(objtree)/scripts/kallsyms --object \
+	$(kallsyms-object-args) $@
+kallsyms-object := y
+endif
+endif
 
 cmd_check_function_names = $(srctree)/scripts/check-function-names.sh $@
 
 define rule_ld_vmlinux.o
 	$(call cmd_and_savecmd,ld_vmlinux.o)
 	$(call cmd,gen_objtooldep)
+	$(call cmd,gen_kallsymsdep)
 	$(call cmd,check_function_names)
 endef
 

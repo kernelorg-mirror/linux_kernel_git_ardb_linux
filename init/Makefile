@@ -59,4 +59,10 @@ include/generated/utsversion.h: FORCE
 	$(call filechk,uts_version)
 
 $(obj)/version-timestamp.o: include/generated/utsversion.h
+# Linked into vmlinux too, after vmlinux.a or vmlinux.o, so it describes its
+# symbols itself, and so is not LLVM IR.
+$(obj)/version-timestamp.o: kallsyms-object := $(CONFIG_KALLSYMS_SINGLE_PASS)
+ifdef CONFIG_KALLSYMS_SINGLE_PASS
+CFLAGS_REMOVE_version-timestamp.o += $(CC_FLAGS_LTO)
+endif
 CFLAGS_version-timestamp.o := -include include/generated/utsversion.h

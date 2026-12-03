@@ -1939,6 +1939,22 @@ config KALLSYMS_ALL
 
 	  Say N unless you really need all symbols, or kernel live patching.
 
+config KALLSYMS_SINGLE_PASS
+	bool
+	default y
+	depends on KALLSYMS
+	depends on X86 || ARM64 || ARM || PPC || S390 || RISCV || LOONGARCH
+	# SHF_LINK_ORDER and other input sections in one output section
+	depends on LD_IS_LLD || LD_VERSION >= 23600
+	help
+	  Describe the symbols of each built-in object when the object is
+	  built, in sections that the final link places in address order,
+	  and compress their names after the link, rather than generating
+	  the kallsyms tables from preliminary links of vmlinux, which takes
+	  up to three links.
+	  With LTO, whose objects are LLVM IR, vmlinux.o describes its
+	  symbols instead.
+
 # end of the "standard kernel features (expert users)" menu
 
 config ARCH_HAS_MEMBARRIER_CALLBACKS

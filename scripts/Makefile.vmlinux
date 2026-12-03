@@ -9,6 +9,13 @@ include $(srctree)/scripts/Makefile.lib
 
 targets :=
 
+ifdef CONFIG_KALLSYMS_SINGLE_PASS
+# The objects built here are linked into vmlinux too, after vmlinux.o, so they
+# describe their symbols themselves, and so are not LLVM IR.
+kallsyms-object := y
+CFLAGS_REMOVE_.vmlinux.export.o += $(CC_FLAGS_LTO)
+endif
+
 %.o: %.c FORCE
 	$(call if_changed_rule,cc_o_c)
 
@@ -82,6 +89,7 @@ endif
 # ---------------------------------------------------------------------------
 
 remove-section-y                                   := .modinfo
+remove-section-$(CONFIG_KALLSYMS_SINGLE_PASS)      += .kallsyms_raw_names
 remove-section-$(CONFIG_ARCH_VMLINUX_NEEDS_RELOCS) += '.rel*' '!.rel*.dyn'
 # for compatibility with binutils < 2.32
 # https://sourceware.org/git/?p=binutils-gdb.git;a=commit;h=c12d9fa2afe7abcbe407a00e15719e1a1350c2a7

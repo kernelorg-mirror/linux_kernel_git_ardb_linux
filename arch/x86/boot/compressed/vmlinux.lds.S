@@ -89,6 +89,8 @@ SECTIONS
 		*(.dynamic) *(.dynsym) *(.dynstr) *(.dynbss)
 		*(.hash) *(.gnu.hash)
 		*(.note.*) *(.modinfo)
+		/* kallsyms of the startup code, which vmlinux has too */
+		*(.kallsyms_*)
 	}
 
 	.got.plt (INFO) : {

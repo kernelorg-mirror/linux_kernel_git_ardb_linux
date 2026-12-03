@@ -52,6 +52,8 @@ SECTIONS
 	/DISCARD/ : {
 		*(.discard .discard.*)
 		*(.modinfo .init.modinfo)
+		/* kallsyms of the stub objects, which vmlinux has too */
+		*(.kallsyms_*)
 	}
 }
 
