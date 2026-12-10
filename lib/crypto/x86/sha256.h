@@ -7,8 +7,6 @@
 #include <asm/fpu/api.h>
 #include <linux/static_call.h>
 
-static __ro_after_init DEFINE_STATIC_KEY_FALSE(have_sha_ni);
-
 DEFINE_STATIC_CALL(sha256_blocks_x86, sha256_blocks_generic);
 
 #define DEFINE_X86_SHA256_FN(c_fn, asm_fn)                                 \
@@ -76,8 +74,9 @@ static bool sha256_finup_2x_arch(const struct __sha256_ctx *ctx,
 	 * Further limit len to 65536 to avoid spending too long with preemption
 	 * disabled.  (Of course, in practice len is nearly always 4096 anyway.)
 	 */
-	if (static_branch_likely(&have_sha_ni) && len >= SHA256_BLOCK_SIZE &&
-	    len <= 65536 && likely(irq_fpu_usable())) {
+	if (cpu_feature_enabled(X86_FEATURE_SHA_NI) &&
+	    len >= SHA256_BLOCK_SIZE && len <= 65536 &&
+	    likely(irq_fpu_usable())) {
 		kernel_fpu_begin_mask(0);
 		sha256_ni_finup2x(ctx, data1, data2, len, out1, out2);
 		kernel_fpu_end();
@@ -90,7 +89,7 @@ static bool sha256_finup_2x_arch(const struct __sha256_ctx *ctx,
 
 static bool sha256_finup_2x_is_optimized_arch(void)
 {
-	return static_key_enabled(&have_sha_ni);
+	return cpu_feature_enabled(X86_FEATURE_SHA_NI);
 }
 
 #define sha256_mod_init_arch sha256_mod_init_arch
@@ -98,7 +97,6 @@ static void sha256_mod_init_arch(void)
 {
 	if (boot_cpu_has(X86_FEATURE_SHA_NI)) {
 		static_call_update(sha256_blocks_x86, sha256_blocks_ni);
-		static_branch_enable(&have_sha_ni);
 	} else if (IS_ENABLED(CONFIG_CPU_SUP_ZHAOXIN) &&
 		   boot_cpu_has(X86_FEATURE_PHE_EN) &&
 		   boot_cpu_data.x86 >= 0x07) {
