@@ -8,11 +8,54 @@
 #include <asm/fpu/api.h>
 #include "gf128hash-cpu.h"
 
-static __ro_after_init DEFINE_STATIC_KEY_FALSE(have_aesni);
-static __ro_after_init DEFINE_STATIC_KEY_FALSE(have_aesni_pclmul);
-static __ro_after_init DEFINE_STATIC_KEY_FALSE(have_aesni_avx);
-static __ro_after_init DEFINE_STATIC_KEY_FALSE(have_vaes_avx2);
-static __ro_after_init DEFINE_STATIC_KEY_FALSE(have_vaes_avx512);
+static __always_inline bool have_aesni(void)
+{
+	return cpu_feature_enabled(X86_FEATURE_AES);
+}
+
+/*
+ * The AES-GCM functions additionally require SSE4.1, as well as the CPU
+ * features needed by libgf128hash's PCLMULQDQ code, which they call into.
+ */
+static __always_inline bool have_aesni_pclmul(void)
+{
+	return cpu_features_enabled_2(X86_FEATURE_AES, X86_FEATURE_XMM4_1) &&
+	       gf128hash_use_pclmul();
+}
+
+/* All the AVX functions are 64-bit only. */
+static __always_inline bool have_aesni_avx(void)
+{
+	return IS_ENABLED(CONFIG_X86_64) &&
+	       cpu_features_enabled_2(X86_FEATURE_AES, X86_FEATURE_AVX);
+}
+
+/*
+ * The *_vaes_avx2 functions additionally require VAES, VPCLMULQDQ, and AVX2.
+ * (Not all actually need VPCLMULQDQ, but every CPU with VAES has VPCLMULQDQ
+ * too.)
+ *
+ * The *_vaes_avx512 functions require all of that, plus AVX512BW, AVX512VL,
+ * BMI2, and !PREFER_YMM.
+ *
+ * For AES-GCM, the *_vaes_avx2 and *_vaes_avx512 functions assume the
+ * *_vpclmul_avx2 and *_vpclmul_avx512 ghash_key layouts respectively.  The
+ * ghash_key layout is selected by libgf128hash.  Therefore, use the
+ * gf128hash_*() predicates (which check for all of these features including
+ * VAES, and imply CONFIG_X86_64 and AVX) to ensure the two modules match.
+ *
+ * These predicates don't check for AES-NI support: they are only used after
+ * one of the predicates above has been checked already.
+ */
+static __always_inline bool have_vaes_avx2(void)
+{
+	return gf128hash_use_vpclmul_avx2();
+}
+
+static __always_inline bool have_vaes_avx512(void)
+{
+	return gf128hash_use_vpclmul_avx512();
+}
 
 /* The assembly code assumes the following offsets. */
 static_assert(offsetof(struct aes_enckey, len) == 0);
@@ -50,7 +93,7 @@ static void aes_preparekey_arch(union aes_enckey_arch *k,
 	u32 *rndkeys = k->rndkeys;
 	u32 *inv_rndkeys = inv_k ? inv_k->inv_rndkeys : NULL;
 
-	if (static_branch_likely(&have_aesni) && key_len != AES_KEYSIZE_192 &&
+	if (have_aesni() && key_len != AES_KEYSIZE_192 &&
 	    irq_fpu_usable()) {
 		kernel_fpu_begin_mask(0);
 		if (key_len == AES_KEYSIZE_128)
@@ -67,7 +110,7 @@ static void aes_encrypt_arch(const struct aes_enckey *key,
 			     u8 out[AES_BLOCK_SIZE],
 			     const u8 in[AES_BLOCK_SIZE])
 {
-	if (static_branch_likely(&have_aesni) && irq_fpu_usable()) {
+	if (have_aesni() && irq_fpu_usable()) {
 		kernel_fpu_begin_mask(0);
 		aes_encrypt_aesni(out, in, key);
 		kernel_fpu_end();
@@ -80,7 +123,7 @@ static void aes_decrypt_arch(const struct aes_key *key,
 			     u8 out[AES_BLOCK_SIZE],
 			     const u8 in[AES_BLOCK_SIZE])
 {
-	if (static_branch_likely(&have_aesni) && irq_fpu_usable()) {
+	if (have_aesni() && irq_fpu_usable()) {
 		kernel_fpu_begin_mask(0);
 		aes_decrypt_aesni(out, in, key);
 		kernel_fpu_end();
@@ -101,7 +144,7 @@ void aes_ecb_decrypt_aesni(u8 *dst, const u8 *src, long nblocks,
 static bool aes_ecb_encrypt_arch(u8 *dst, const u8 *src, size_t len,
 				 const struct aes_enckey *key)
 {
-	if (!static_branch_likely(&have_aesni) || unlikely(!irq_fpu_usable()))
+	if (!have_aesni() || unlikely(!irq_fpu_usable()))
 		return false;
 	kernel_fpu_begin_mask(0);
 	aes_ecb_encrypt_aesni(dst, src, len / AES_BLOCK_SIZE, key);
@@ -114,7 +157,7 @@ static bool aes_ecb_encrypt_arch(u8 *dst, const u8 *src, size_t len,
 static bool aes_ecb_decrypt_arch(u8 *dst, const u8 *src, size_t len,
 				 const struct aes_key *key)
 {
-	if (!static_branch_likely(&have_aesni) || unlikely(!irq_fpu_usable()))
+	if (!have_aesni() || unlikely(!irq_fpu_usable()))
 		return false;
 	kernel_fpu_begin_mask(0);
 	aes_ecb_decrypt_aesni(dst, src, len / AES_BLOCK_SIZE, key);
@@ -141,7 +184,7 @@ static bool aes_cbc_encrypt_arch(u8 *dst, const u8 *src, size_t len,
 				 u8 iv[AES_BLOCK_SIZE],
 				 const struct aes_enckey *key)
 {
-	if (!static_branch_likely(&have_aesni) || unlikely(!irq_fpu_usable()))
+	if (!have_aesni() || unlikely(!irq_fpu_usable()))
 		return false;
 	kernel_fpu_begin_mask(0);
 	aes_cbc_encrypt_aesni(dst, src, len / AES_BLOCK_SIZE, iv, key);
@@ -155,7 +198,7 @@ static bool aes_cbc_decrypt_arch(u8 *dst, const u8 *src, size_t len,
 				 u8 iv[AES_BLOCK_SIZE],
 				 const struct aes_key *key)
 {
-	if (!static_branch_likely(&have_aesni) || unlikely(!irq_fpu_usable()))
+	if (!have_aesni() || unlikely(!irq_fpu_usable()))
 		return false;
 	kernel_fpu_begin_mask(0);
 	aes_cbc_decrypt_aesni(dst, src, len / AES_BLOCK_SIZE, iv, key);
@@ -172,7 +215,7 @@ static bool aes_cbc_cts_encrypt_arch(u8 *dst, const u8 *src, size_t len,
 	const size_t cbc_blocks = (len - AES_BLOCK_SIZE - 1) / AES_BLOCK_SIZE;
 	const size_t pn_len = ((len - 1) % AES_BLOCK_SIZE) + 1;
 
-	if (!static_branch_likely(&have_aesni) || unlikely(!irq_fpu_usable()))
+	if (!have_aesni() || unlikely(!irq_fpu_usable()))
 		return false;
 
 	kernel_fpu_begin_mask(0);
@@ -196,7 +239,7 @@ static bool aes_cbc_cts_decrypt_arch(u8 *dst, const u8 *src, size_t len,
 	const size_t cbc_blocks = (len - AES_BLOCK_SIZE - 1) / AES_BLOCK_SIZE;
 	const size_t pn_len = ((len - 1) % AES_BLOCK_SIZE) + 1;
 
-	if (!static_branch_likely(&have_aesni) || unlikely(!irq_fpu_usable()))
+	if (!have_aesni() || unlikely(!irq_fpu_usable()))
 		return false;
 
 	kernel_fpu_begin_mask(0);
@@ -237,11 +280,11 @@ void aes_xctr_crypt_vaes_avx512(u8 *dst, const u8 *src, s64 len, u64 ctr,
 static void aes_ctr64_x86(u8 *dst, const u8 *src, size_t len,
 			  const u64 le_ctr[2], const struct aes_enckey *key)
 {
-	if (static_branch_likely(&have_vaes_avx512))
+	if (have_vaes_avx512())
 		aes_ctr64_crypt_vaes_avx512(dst, src, len, le_ctr, key);
-	else if (static_branch_likely(&have_vaes_avx2))
+	else if (have_vaes_avx2())
 		aes_ctr64_crypt_vaes_avx2(dst, src, len, le_ctr, key);
-	else if (static_branch_likely(&have_aesni_avx))
+	else if (have_aesni_avx())
 		aes_ctr64_crypt_aesni_avx(dst, src, len, le_ctr, key);
 	else
 		aes_ctr64_crypt_aesni(dst, src, len, le_ctr, key);
@@ -256,7 +299,7 @@ static bool aes_ctr_arch(u8 *dst, const u8 *src, size_t len,
 	size_t nblocks;
 	size_t part1_len;
 
-	if (!static_branch_likely(&have_aesni) || unlikely(!irq_fpu_usable()))
+	if (!have_aesni() || unlikely(!irq_fpu_usable()))
 		return false;
 
 	ctr64 = le_ctr[0] = get_unaligned_be64(&ctr[8]);
@@ -295,13 +338,12 @@ static bool aes_xctr_arch(u8 *dst, const u8 *src, size_t len, u64 ctr,
 			  const u8 iv[AES_BLOCK_SIZE],
 			  const struct aes_enckey *key)
 {
-	if (!static_branch_likely(&have_aesni_avx) ||
-	    unlikely(!irq_fpu_usable()))
+	if (!have_aesni_avx() || unlikely(!irq_fpu_usable()))
 		return false;
 	kernel_fpu_begin_mask(0);
-	if (static_branch_likely(&have_vaes_avx512))
+	if (have_vaes_avx512())
 		aes_xctr_crypt_vaes_avx512(dst, src, len, ctr, iv, key);
-	else if (static_branch_likely(&have_vaes_avx2))
+	else if (have_vaes_avx2())
 		aes_xctr_crypt_vaes_avx2(dst, src, len, ctr, iv, key);
 	else
 		aes_xctr_crypt_aesni_avx(dst, src, len, ctr, iv, key);
@@ -343,12 +385,11 @@ aes_xts_crypt_x86(u8 *dst, const u8 *src, size_t len, u8 tweak[AES_BLOCK_SIZE],
 {
 	const long nblocks = len / AES_BLOCK_SIZE;
 
-	if (!static_branch_likely(&have_aesni) || unlikely(!irq_fpu_usable()))
+	if (!have_aesni() || unlikely(!irq_fpu_usable()))
 		return false;
 
 	kernel_fpu_begin_mask(0);
-	if (IS_ENABLED(CONFIG_X86_64) &&
-	    static_branch_likely(&have_vaes_avx512)) {
+	if (have_vaes_avx512()) {
 		if (!cont)
 			aes_xts_encrypt_iv(&key->tweak_key, tweak);
 		if (enc)
@@ -357,8 +398,7 @@ aes_xts_crypt_x86(u8 *dst, const u8 *src, size_t len, u8 tweak[AES_BLOCK_SIZE],
 		else
 			aes_xts_decrypt_vaes_avx512(dst, src, nblocks, tweak,
 						    &key->main_key);
-	} else if (IS_ENABLED(CONFIG_X86_64) &&
-		   static_branch_likely(&have_vaes_avx2)) {
+	} else if (have_vaes_avx2()) {
 		if (!cont)
 			aes_xts_encrypt_iv(&key->tweak_key, tweak);
 		if (enc)
@@ -367,8 +407,7 @@ aes_xts_crypt_x86(u8 *dst, const u8 *src, size_t len, u8 tweak[AES_BLOCK_SIZE],
 		else
 			aes_xts_decrypt_vaes_avx2(dst, src, nblocks, tweak,
 						  &key->main_key);
-	} else if (IS_ENABLED(CONFIG_X86_64) &&
-		   static_branch_likely(&have_aesni_avx)) {
+	} else if (have_aesni_avx()) {
 		if (!cont)
 			aes_xts_encrypt_iv(&key->tweak_key, tweak);
 		if (enc)
@@ -513,21 +552,21 @@ aes_gcm_update_x86_fpu(u8 *dst, const u8 *src, size_t len,
 
 		static_assert(GCM_CHUNK_SIZE % AES_BLOCK_SIZE == 0);
 
-		if (static_branch_likely(&have_vaes_avx512)) {
+		if (have_vaes_avx512()) {
 			if (enc)
 				aes_gcm_enc_update_vaes_avx512(
 					dst, src, n, ghash_acc, ctr32, key);
 			else
 				aes_gcm_dec_update_vaes_avx512(
 					dst, src, n, ghash_acc, ctr32, key);
-		} else if (static_branch_likely(&have_vaes_avx2)) {
+		} else if (have_vaes_avx2()) {
 			if (enc)
 				aes_gcm_enc_update_vaes_avx2(
 					dst, src, n, ghash_acc, ctr32, key);
 			else
 				aes_gcm_dec_update_vaes_avx2(
 					dst, src, n, ghash_acc, ctr32, key);
-		} else if (static_branch_likely(&have_aesni_avx)) {
+		} else if (have_aesni_avx()) {
 			if (enc)
 				aes_gcm_enc_update_aesni_avx(
 					dst, src, n, ghash_acc, ctr32, key);
@@ -561,8 +600,7 @@ aes_gcm_crypt_update_x86(u8 *dst, const u8 *src, size_t len,
 {
 	__be32 ctr[4];
 
-	if (!static_branch_likely(&have_aesni_pclmul) ||
-	    unlikely(!irq_fpu_usable()))
+	if (!have_aesni_pclmul() || unlikely(!irq_fpu_usable()))
 		return false;
 
 	memcpy(ctr, ctr32, sizeof(ctr));
@@ -625,8 +663,7 @@ aes_gcm_crypt_x86(u8 *dst, const u8 *src, size_t data_len, u8 *authtag,
 	struct polyval_elem ghash_acc = {};
 	__be32 ctr32[4];
 
-	if (!static_branch_likely(&have_aesni_pclmul) ||
-	    unlikely(!irq_fpu_usable()))
+	if (!have_aesni_pclmul() || unlikely(!irq_fpu_usable()))
 		return false;
 
 	memcpy(ctr32, nonce, 12);
@@ -642,14 +679,14 @@ aes_gcm_crypt_x86(u8 *dst, const u8 *src, size_t data_len, u8 *authtag,
 				       key, enc);
 
 	if (enc) {
-		if (static_branch_likely(&have_vaes_avx512))
+		if (have_vaes_avx512())
 			aes_gcm_enc_final_vaes_avx512(key, nonce, &ghash_acc,
 						      ad_len, data_len,
 						      authtag);
-		else if (static_branch_likely(&have_vaes_avx2))
+		else if (have_vaes_avx2())
 			aes_gcm_enc_final_vaes_avx2(key, nonce, &ghash_acc,
 						    ad_len, data_len, authtag);
-		else if (static_branch_likely(&have_aesni_avx))
+		else if (have_aesni_avx())
 			aes_gcm_enc_final_aesni_avx(key, nonce, &ghash_acc,
 						    ad_len, data_len, authtag);
 		else
@@ -658,16 +695,16 @@ aes_gcm_crypt_x86(u8 *dst, const u8 *src, size_t data_len, u8 *authtag,
 	} else {
 		bool valid;
 
-		if (static_branch_likely(&have_vaes_avx512))
+		if (have_vaes_avx512())
 			valid = aes_gcm_dec_final_vaes_avx512(key, nonce,
 							      &ghash_acc,
 							      ad_len, data_len,
 							      authtag);
-		else if (static_branch_likely(&have_vaes_avx2))
+		else if (have_vaes_avx2())
 			valid = aes_gcm_dec_final_vaes_avx2(key, nonce,
 							    &ghash_acc, ad_len,
 							    data_len, authtag);
-		else if (static_branch_likely(&have_aesni_avx))
+		else if (have_aesni_avx())
 			valid = aes_gcm_dec_final_aesni_avx(key, nonce,
 							    &ghash_acc, ad_len,
 							    data_len, authtag);
@@ -703,41 +740,3 @@ static bool aes_gcm_decrypt_arch(u8 *dst, const u8 *src, size_t data_len,
 				 nonce, key, false, err);
 }
 #endif /* CONFIG_CRYPTO_LIB_AES_GCM && CONFIG_X86_64 */
-
-#define aes_mod_init_arch aes_mod_init_arch
-static void aes_mod_init_arch(void)
-{
-	if (!cpu_feature_enabled(X86_FEATURE_AES))
-		return;
-
-	/* All the AVX functions are 64-bit only. */
-	if (IS_ENABLED(CONFIG_X86_64) && cpu_feature_enabled(X86_FEATURE_AVX)) {
-		static_branch_enable(&have_aesni_avx);
-
-		/*
-		 * The *_vaes_avx2 functions additionally require VAES,
-		 * VPCLMULQDQ, and AVX2.  (Not all actually need VPCLMULQDQ, but
-		 * every CPU with VAES has VPCLMULQDQ too.)
-		 *
-		 * The *_vaes_avx512 functions require all of that, plus
-		 * AVX512BW, AVX512VL, BMI2, and !PREFER_YMM.
-		 *
-		 * For AES-GCM, the *_vaes_avx2 and *_vaes_avx512 functions
-		 * assume the *_vpclmul_avx2 and *_vpclmul_avx512 ghash_key
-		 * layouts respectively.  The ghash_key layout is selected by
-		 * libgf128hash.  Therefore, use the gf128hash_*() predicates
-		 * (which check for all of these features including VAES) to
-		 * ensure the two modules match.
-		 */
-		if (gf128hash_use_vpclmul_avx2()) {
-			static_branch_enable(&have_vaes_avx2);
-			if (gf128hash_use_vpclmul_avx512())
-				static_branch_enable(&have_vaes_avx512);
-		}
-	}
-
-	if (gf128hash_use_pclmul() && cpu_feature_enabled(X86_FEATURE_XMM4_1))
-		static_branch_enable(&have_aesni_pclmul);
-
-	static_branch_enable(&have_aesni);
-}
