@@ -6,9 +6,7 @@
  */
 
 #include <asm/fpu/api.h>
-#include <linux/jump_label.h>
-
-static __ro_after_init DEFINE_STATIC_KEY_FALSE(have_avx2);
+#include <linux/cpufeature.h>
 
 asmlinkage void nh_sse2(const u32 *key, const u8 *message, size_t message_len,
 			__le64 hash[NH_NUM_PASSES]);
@@ -20,7 +18,7 @@ static bool nh_arch(const u32 *key, const u8 *message, size_t message_len,
 {
 	if (message_len >= 64 && irq_fpu_usable()) {
 		kernel_fpu_begin_mask(0);
-		if (static_branch_likely(&have_avx2))
+		if (cpu_feature_enabled(X86_FEATURE_AVX2))
 			nh_avx2(key, message, message_len, hash);
 		else
 			nh_sse2(key, message, message_len, hash);
@@ -28,11 +26,4 @@ static bool nh_arch(const u32 *key, const u8 *message, size_t message_len,
 		return true;
 	}
 	return false;
-}
-
-#define nh_mod_init_arch nh_mod_init_arch
-static void nh_mod_init_arch(void)
-{
-	if (boot_cpu_has(X86_FEATURE_AVX2))
-		static_branch_enable(&have_avx2);
 }
