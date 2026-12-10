@@ -6,7 +6,7 @@
  */
 
 #include <asm/simd.h>
-#include <linux/jump_label.h>
+#include <linux/cpufeature.h>
 #include <linux/kernel.h>
 #include <linux/sizes.h>
 
@@ -52,10 +52,30 @@ asmlinkage void chacha_8to16blocks_avx512(const struct chacha_state *state,
 					  u8 *dst, const u8 *src, size_t len,
 					  int nrounds);
 
-static __ro_after_init DEFINE_STATIC_KEY_FALSE(chacha_use_simd);
-static __ro_after_init DEFINE_STATIC_KEY_FALSE(chacha_use_avx2);
-static __ro_after_init DEFINE_STATIC_KEY_FALSE(chacha_use_avx512vl);
-static __ro_after_init DEFINE_STATIC_KEY_FALSE(chacha_use_avx512);
+static __always_inline bool chacha_use_simd(void)
+{
+	return cpu_feature_enabled(X86_FEATURE_SSSE3);
+}
+
+static __always_inline bool chacha_use_avx2(void)
+{
+	return cpu_features_enabled_2(X86_FEATURE_SSSE3, X86_FEATURE_AVX2);
+}
+
+static __always_inline bool chacha_use_avx512vl(void)
+{
+	return cpu_features_enabled_5(X86_FEATURE_SSSE3, X86_FEATURE_AVX2,
+				    X86_FEATURE_AVX512VL, X86_FEATURE_AVX512BW,
+				    X86_FEATURE_BMI2);
+}
+
+static __always_inline bool chacha_use_avx512(void)
+{
+	return cpu_features_enabled_6(X86_FEATURE_SSSE3, X86_FEATURE_AVX2,
+				    X86_FEATURE_AVX512VL, X86_FEATURE_AVX512BW,
+				    X86_FEATURE_BMI2,
+				    ALT_NOT(X86_FEATURE_PREFER_YMM));
+}
 
 /*
  * Dispatch to the appropriate assembly functions, depending on the available
@@ -71,8 +91,8 @@ static __ro_after_init DEFINE_STATIC_KEY_FALSE(chacha_use_avx512);
 static void chacha_dosimd(struct chacha_state *state, u8 *dst, const u8 *src,
 			  size_t bytes, int nrounds)
 {
-	if (static_branch_likely(&chacha_use_avx512vl)) {
-		if (static_branch_likely(&chacha_use_avx512)) {
+	if (chacha_use_avx512vl()) {
+		if (chacha_use_avx512()) {
 			while (bytes >= CHACHA_BLOCK_SIZE * 16) {
 				chacha_8to16blocks_avx512(
 					state, dst, src, CHACHA_BLOCK_SIZE * 16,
@@ -110,7 +130,7 @@ static void chacha_dosimd(struct chacha_state *state, u8 *dst, const u8 *src,
 			chacha_0to2blocks_avx512vl(state, dst, src, bytes,
 						   nrounds);
 		state->x[12] += DIV_ROUND_UP(bytes, CHACHA_BLOCK_SIZE);
-	} else if (static_branch_likely(&chacha_use_avx2)) {
+	} else if (chacha_use_avx2()) {
 		while (bytes >= CHACHA_BLOCK_SIZE * 8) {
 			chacha_4to8blocks_avx2(state, dst, src,
 					       CHACHA_BLOCK_SIZE * 8, nrounds);
@@ -151,7 +171,7 @@ static void chacha_dosimd(struct chacha_state *state, u8 *dst, const u8 *src,
 static void hchacha_block_arch(const struct chacha_state *state,
 			       u32 out[HCHACHA_OUT_WORDS], int nrounds)
 {
-	if (!static_branch_likely(&chacha_use_simd)) {
+	if (!chacha_use_simd()) {
 		hchacha_block_generic(state, out, nrounds);
 	} else {
 		kernel_fpu_begin_mask(0);
@@ -163,8 +183,7 @@ static void hchacha_block_arch(const struct chacha_state *state,
 static void chacha_crypt_arch(struct chacha_state *state, u8 *dst,
 			      const u8 *src, size_t bytes, int nrounds)
 {
-	if (!static_branch_likely(&chacha_use_simd) ||
-	    bytes <= CHACHA_BLOCK_SIZE)
+	if (!chacha_use_simd() || bytes <= CHACHA_BLOCK_SIZE)
 		return chacha_crypt_generic(state, dst, src, bytes, nrounds);
 
 	do {
@@ -178,26 +197,4 @@ static void chacha_crypt_arch(struct chacha_state *state, u8 *dst,
 		src += todo;
 		dst += todo;
 	} while (bytes);
-}
-
-#define chacha_mod_init_arch chacha_mod_init_arch
-static void chacha_mod_init_arch(void)
-{
-	if (!boot_cpu_has(X86_FEATURE_SSSE3))
-		return;
-
-	static_branch_enable(&chacha_use_simd);
-
-	if (boot_cpu_has(X86_FEATURE_AVX2)) {
-		static_branch_enable(&chacha_use_avx2);
-
-		if (boot_cpu_has(X86_FEATURE_AVX512VL) &&
-		    boot_cpu_has(X86_FEATURE_AVX512BW) &&
-		    boot_cpu_has(X86_FEATURE_BMI2)) {
-			static_branch_enable(&chacha_use_avx512vl);
-
-			if (!boot_cpu_has(X86_FEATURE_PREFER_YMM))
-				static_branch_enable(&chacha_use_avx512);
-		}
-	}
 }
