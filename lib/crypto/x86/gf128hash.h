@@ -22,11 +22,6 @@ static_assert(offsetof(struct gf128hash_key_x86, padding) == 256);
 static_assert(offsetof(struct gf128hash_key_x86, h_times_xm64) == 304);
 static_assert(sizeof(struct gf128hash_key_x86) == 320);
 
-static __ro_after_init DEFINE_STATIC_KEY_FALSE(have_pclmul);
-static __ro_after_init DEFINE_STATIC_KEY_FALSE(have_pclmul_avx);
-static __ro_after_init DEFINE_STATIC_KEY_FALSE(have_vpclmul_avx2);
-static __ro_after_init DEFINE_STATIC_KEY_FALSE(have_vpclmul_avx512);
-
 void gf128hash_mul_pclmul(struct polyval_elem *acc,
 			  const struct gf128hash_key_x86 *key);
 void gf128hash_mul_pclmul_avx(struct polyval_elem *acc,
@@ -78,7 +73,7 @@ static __always_inline void
 __gf128hash_mul_x86_fpu(struct polyval_elem *acc,
 			const struct gf128hash_key_x86 *key)
 {
-	if (static_branch_likely(&have_pclmul_avx))
+	if (gf128hash_use_pclmul_avx())
 		gf128hash_mul_pclmul_avx(acc, key);
 	else
 		gf128hash_mul_pclmul(acc, key);
@@ -89,11 +84,11 @@ __ghash_blocks_x86_fpu(struct polyval_elem *acc,
 		       const struct gf128hash_key_x86 *key, const u8 *data,
 		       size_t nblocks)
 {
-	if (static_branch_likely(&have_vpclmul_avx512))
+	if (gf128hash_use_vpclmul_avx512())
 		ghash_blocks_vpclmul_avx512(acc, key, data, nblocks);
-	else if (static_branch_likely(&have_vpclmul_avx2))
+	else if (gf128hash_use_vpclmul_avx2())
 		ghash_blocks_vpclmul_avx2(acc, key, data, nblocks);
-	else if (static_branch_likely(&have_pclmul_avx))
+	else if (gf128hash_use_pclmul_avx())
 		ghash_blocks_pclmul_avx(acc, key, data, nblocks);
 	else
 		ghash_blocks_pclmul(acc, key, data, nblocks);
@@ -103,8 +98,7 @@ __ghash_blocks_x86_fpu(struct polyval_elem *acc,
  * The following two functions are exported to libaes for the x86 one-shot
  * AES-GCM code to efficiently process the associated data.  They assume that
  * the caller is already in a kernel-mode FPU section and has already checked
- * gf128hash_use_pclmul() (e.g., via a static_key).  They also assume that
- * gf128hash_mod_init_arch() has run already, via the initcall ordering.
+ * gf128hash_use_pclmul().
  */
 
 void gf128hash_mul_x86_fpu(struct polyval_elem *acc,
@@ -140,9 +134,9 @@ static __always_inline void
 gf128hash_preparekey_x86(struct gf128hash_key_x86 *key, const u8 raw_key[16],
 			 bool is_ghash)
 {
-	if (static_branch_likely(&have_pclmul) && likely(irq_fpu_usable())) {
+	if (gf128hash_use_pclmul() && likely(irq_fpu_usable())) {
 		kernel_fpu_begin_mask(0);
-		if (static_branch_likely(&have_vpclmul_avx512)) {
+		if (gf128hash_use_vpclmul_avx512()) {
 			if (is_ghash)
 				ghash_preparekey_vpclmul_avx512(key, raw_key);
 			else
@@ -150,12 +144,12 @@ gf128hash_preparekey_x86(struct gf128hash_key_x86 *key, const u8 raw_key[16],
 			kernel_fpu_end();
 			return;
 		}
-		if (static_branch_likely(&have_vpclmul_avx2)) {
+		if (gf128hash_use_vpclmul_avx2()) {
 			if (is_ghash)
 				ghash_preparekey_vpclmul_avx2(key, raw_key);
 			else
 				polyval_preparekey_vpclmul_avx2(key, raw_key);
-		} else if (static_branch_likely(&have_pclmul_avx)) {
+		} else if (gf128hash_use_pclmul_avx()) {
 			if (is_ghash)
 				ghash_preparekey_pclmul_avx(key, raw_key);
 			else
@@ -181,11 +175,10 @@ gf128hash_preparekey_x86(struct gf128hash_key_x86 *key, const u8 raw_key[16],
 		      offsetof(struct gf128hash_key_x86,
 			       h_powers16[NUM_H_POWERS_AVX512 - 1]));
 	/*
-	 * Decide which key layout to use.  This fallback code is reached when
-	 * the static keys aren't set, which might be because
-	 * gf128hash_mod_init() hasn't run yet.  Check the CPU features directly
-	 * here so that keys prepared before gf128hash_mod_init() have the same
-	 * layout as keys prepared afterwards.
+	 * Decide which key layout to use.  This fallback code is also reached
+	 * when the CPU features are present but the FPU isn't usable in the
+	 * current context.  Check the CPU features here too, so that the key
+	 * has the layout expected by the SIMD code in either case.
 	 */
 	if (gf128hash_use_vpclmul_avx512()) {
 		for (int i = NUM_H_POWERS_AVX512 - 2; i >= 0; i--) {
@@ -236,7 +229,7 @@ static void polyval_preparekey_arch(struct polyval_key *key,
 static void gf128hash_mul_x86(struct polyval_elem *acc,
 			      const struct gf128hash_key_x86 *key)
 {
-	if (static_branch_likely(&have_pclmul) && likely(irq_fpu_usable())) {
+	if (gf128hash_use_pclmul() && likely(irq_fpu_usable())) {
 		kernel_fpu_begin_mask(0);
 		__gf128hash_mul_x86_fpu(acc, key);
 		kernel_fpu_end();
@@ -264,7 +257,7 @@ gf128hash_blocks_x86(struct polyval_elem *acc,
 		     const struct gf128hash_key_x86 *key, const u8 *data,
 		     size_t nblocks, bool is_ghash)
 {
-	if (static_branch_likely(&have_pclmul) && likely(irq_fpu_usable())) {
+	if (gf128hash_use_pclmul() && likely(irq_fpu_usable())) {
 		static_assert(GHASH_BLOCK_SIZE == POLYVAL_BLOCK_SIZE);
 		do {
 			/* Allow rescheduling every 32 KiB. */
@@ -274,12 +267,12 @@ gf128hash_blocks_x86(struct polyval_elem *acc,
 			kernel_fpu_begin_mask(0);
 			if (is_ghash)
 				__ghash_blocks_x86_fpu(acc, key, data, n);
-			else if (static_branch_likely(&have_vpclmul_avx512))
+			else if (gf128hash_use_vpclmul_avx512())
 				polyval_blocks_vpclmul_avx512(acc, key, data,
 							      n);
-			else if (static_branch_likely(&have_vpclmul_avx2))
+			else if (gf128hash_use_vpclmul_avx2())
 				polyval_blocks_vpclmul_avx2(acc, key, data, n);
-			else if (static_branch_likely(&have_pclmul_avx))
+			else if (gf128hash_use_pclmul_avx())
 				polyval_blocks_pclmul_avx(acc, key, data, n);
 			else
 				polyval_blocks_pclmul(acc, key, data, n);
@@ -313,21 +306,4 @@ static void polyval_blocks_arch(struct polyval_elem *acc,
 				const u8 *data, size_t nblocks)
 {
 	gf128hash_blocks_x86(acc, &key->k, data, nblocks, false);
-}
-
-#define gf128hash_mod_init_arch gf128hash_mod_init_arch
-static void gf128hash_mod_init_arch(void)
-{
-	if (!gf128hash_use_pclmul())
-		return;
-
-	if (gf128hash_use_pclmul_avx()) {
-		static_branch_enable(&have_pclmul_avx);
-		if (gf128hash_use_vpclmul_avx2()) {
-			static_branch_enable(&have_vpclmul_avx2);
-			if (gf128hash_use_vpclmul_avx512())
-				static_branch_enable(&have_vpclmul_avx512);
-		}
-	}
-	static_branch_enable(&have_pclmul);
 }

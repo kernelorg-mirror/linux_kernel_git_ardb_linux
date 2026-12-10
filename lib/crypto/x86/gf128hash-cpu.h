@@ -11,16 +11,22 @@
 #include <crypto/gf128hash.h>
 #include <linux/cpufeature.h>
 
-static inline bool gf128hash_use_pclmul(void)
+/*
+ * These predicates are also used by libaes's AES-GCM code, to ensure that it
+ * uses the same implementation level, and therefore the same ghash_key layout,
+ * as libgf128hash.
+ */
+static __always_inline bool gf128hash_use_pclmul(void)
 {
 	return IS_ENABLED(CONFIG_X86_64) &&
-	       cpu_feature_enabled(X86_FEATURE_PCLMULQDQ) &&
-	       cpu_feature_enabled(X86_FEATURE_SSSE3);
+	       cpu_features_enabled_2(X86_FEATURE_PCLMULQDQ, X86_FEATURE_SSSE3);
 }
 
-static inline bool gf128hash_use_pclmul_avx(void)
+static __always_inline bool gf128hash_use_pclmul_avx(void)
 {
-	return gf128hash_use_pclmul() && cpu_feature_enabled(X86_FEATURE_AVX);
+	return IS_ENABLED(CONFIG_X86_64) &&
+	       cpu_features_enabled_3(X86_FEATURE_PCLMULQDQ, X86_FEATURE_SSSE3,
+				      X86_FEATURE_AVX);
 }
 
 /*
@@ -28,21 +34,23 @@ static inline bool gf128hash_use_pclmul_avx(void)
  * that struct ghash_key matches the layout expected by libaes's AES-GCM code
  * (which falls back to its non-VAES code if VAES is disabled).
  */
-static inline bool gf128hash_use_vpclmul_avx2(void)
+static __always_inline bool gf128hash_use_vpclmul_avx2(void)
 {
-	return gf128hash_use_pclmul_avx() &&
-	       cpu_feature_enabled(X86_FEATURE_VAES) &&
-	       cpu_feature_enabled(X86_FEATURE_AVX2) &&
-	       cpu_feature_enabled(X86_FEATURE_VPCLMULQDQ);
+	return IS_ENABLED(CONFIG_X86_64) &&
+	       cpu_features_enabled_6(X86_FEATURE_PCLMULQDQ, X86_FEATURE_SSSE3,
+				      X86_FEATURE_AVX, X86_FEATURE_VAES,
+				      X86_FEATURE_AVX2, X86_FEATURE_VPCLMULQDQ);
 }
 
-static inline bool gf128hash_use_vpclmul_avx512(void)
+static __always_inline bool gf128hash_use_vpclmul_avx512(void)
 {
-	return gf128hash_use_vpclmul_avx2() &&
-	       cpu_feature_enabled(X86_FEATURE_AVX512BW) &&
-	       cpu_feature_enabled(X86_FEATURE_AVX512VL) &&
-	       cpu_feature_enabled(X86_FEATURE_BMI2) &&
-	       !cpu_feature_enabled(X86_FEATURE_PREFER_YMM);
+	return IS_ENABLED(CONFIG_X86_64) &&
+	       cpu_features_enabled_10(X86_FEATURE_PCLMULQDQ, X86_FEATURE_SSSE3,
+				       X86_FEATURE_AVX, X86_FEATURE_VAES,
+				       X86_FEATURE_AVX2, X86_FEATURE_VPCLMULQDQ,
+				       X86_FEATURE_AVX512BW,
+				       X86_FEATURE_AVX512VL, X86_FEATURE_BMI2,
+				       ALT_NOT(X86_FEATURE_PREFER_YMM));
 }
 
 void ghash_blocks_x86_fpu(struct polyval_elem *acc,
