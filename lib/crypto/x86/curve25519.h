@@ -5,7 +5,6 @@
  */
 
 #include <linux/types.h>
-#include <linux/jump_label.h>
 #include <linux/kernel.h>
 
 #include <asm/cpufeature.h>
@@ -1584,13 +1583,16 @@ static void curve25519_ever64_base(u8 *out, const u8 *priv)
 	memzero_explicit(tmp, sizeof(tmp));
 }
 
-static __ro_after_init DEFINE_STATIC_KEY_FALSE(curve25519_use_bmi2_adx);
+static __always_inline bool curve25519_use_bmi2_adx(void)
+{
+	return cpu_features_enabled_2(X86_FEATURE_BMI2, X86_FEATURE_ADX);
+}
 
 static void curve25519_arch(u8 mypublic[CURVE25519_KEY_SIZE],
 			    const u8 secret[CURVE25519_KEY_SIZE],
 			    const u8 basepoint[CURVE25519_KEY_SIZE])
 {
-	if (static_branch_likely(&curve25519_use_bmi2_adx))
+	if (curve25519_use_bmi2_adx())
 		curve25519_ever64(mypublic, secret, basepoint);
 	else
 		curve25519_generic(mypublic, secret, basepoint);
@@ -1599,15 +1601,8 @@ static void curve25519_arch(u8 mypublic[CURVE25519_KEY_SIZE],
 static void curve25519_base_arch(u8 pub[CURVE25519_KEY_SIZE],
 				 const u8 secret[CURVE25519_KEY_SIZE])
 {
-	if (static_branch_likely(&curve25519_use_bmi2_adx))
+	if (curve25519_use_bmi2_adx())
 		curve25519_ever64_base(pub, secret);
 	else
 		curve25519_generic(pub, secret, curve25519_base_point);
-}
-
-#define curve25519_mod_init_arch curve25519_mod_init_arch
-static void curve25519_mod_init_arch(void)
-{
-	if (boot_cpu_has(X86_FEATURE_BMI2) && boot_cpu_has(X86_FEATURE_ADX))
-		static_branch_enable(&curve25519_use_bmi2_adx);
 }
