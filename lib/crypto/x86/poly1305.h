@@ -79,9 +79,30 @@ asmlinkage void poly1305_blocks_avx512(struct poly1305_arch_internal *ctx,
 				       const u8 *inp,
 				       const size_t len, const u32 padbit);
 
-static __ro_after_init DEFINE_STATIC_KEY_FALSE(poly1305_use_avx);
-static __ro_after_init DEFINE_STATIC_KEY_FALSE(poly1305_use_avx2);
-static __ro_after_init DEFINE_STATIC_KEY_FALSE(poly1305_use_avx512);
+static __always_inline bool poly1305_use_avx(void)
+{
+	return cpu_feature_enabled(X86_FEATURE_AVX);
+}
+
+static __always_inline bool poly1305_use_avx2(void)
+{
+	return cpu_features_enabled_2(X86_FEATURE_AVX, X86_FEATURE_AVX2);
+}
+
+/*
+ * Skylake downclocks unacceptably much when using zmm, but later generations
+ * are fast.  As this depends on the CPU model, which cannot be expressed using
+ * alternatives, use a static key for it.  It is only enabled on Skylake, so
+ * that no patching is needed in the common case.
+ */
+static __ro_after_init DEFINE_STATIC_KEY_FALSE(poly1305_avoid_avx512);
+
+static __always_inline bool poly1305_use_avx512(void)
+{
+	return cpu_features_enabled_3(X86_FEATURE_AVX, X86_FEATURE_AVX2,
+				      X86_FEATURE_AVX512F) &&
+	       !static_branch_unlikely(&poly1305_avoid_avx512);
+}
 
 static void poly1305_block_init(struct poly1305_block_state *state,
 				const u8 raw_key[POLY1305_BLOCK_SIZE])
@@ -106,7 +127,7 @@ static void poly1305_blocks(struct poly1305_block_state *state, const u8 *inp,
 	 * shorter than 288 bytes, unless the AVX-specific key setup has already
 	 * been performed (indicated by ctx->is_base2_26).
 	 */
-	if (!static_branch_likely(&poly1305_use_avx) ||
+	if (!poly1305_use_avx() ||
 	    (len < POLY1305_BLOCK_SIZE * 18 && !ctx->is_base2_26) ||
 	    unlikely(!irq_fpu_usable())) {
 		convert_to_base2_64(ctx);
@@ -118,9 +139,9 @@ static void poly1305_blocks(struct poly1305_block_state *state, const u8 *inp,
 		const size_t bytes = min(len, SZ_4K);
 
 		kernel_fpu_begin_mask(0);
-		if (static_branch_likely(&poly1305_use_avx512))
+		if (poly1305_use_avx512())
 			poly1305_blocks_avx512(ctx, inp, bytes, padbit);
-		else if (static_branch_likely(&poly1305_use_avx2))
+		else if (poly1305_use_avx2())
 			poly1305_blocks_avx2(ctx, inp, bytes, padbit);
 		else
 			poly1305_blocks_avx(ctx, inp, bytes, padbit);
@@ -134,7 +155,7 @@ static void poly1305_blocks(struct poly1305_block_state *state, const u8 *inp,
 static void poly1305_emit(const struct poly1305_state *ctx,
 			  u8 mac[POLY1305_DIGEST_SIZE], const u32 nonce[4])
 {
-	if (!static_branch_likely(&poly1305_use_avx))
+	if (!poly1305_use_avx())
 		poly1305_emit_x86_64(ctx, mac, nonce);
 	else
 		poly1305_emit_avx(ctx, mac, nonce);
@@ -143,17 +164,6 @@ static void poly1305_emit(const struct poly1305_state *ctx,
 #define poly1305_mod_init_arch poly1305_mod_init_arch
 static void poly1305_mod_init_arch(void)
 {
-	if (boot_cpu_has(X86_FEATURE_AVX)) {
-		static_branch_enable(&poly1305_use_avx);
-		if (boot_cpu_has(X86_FEATURE_AVX2)) {
-			static_branch_enable(&poly1305_use_avx2);
-			/*
-			 * Skylake downclocks unacceptably much when using zmm,
-			 * but later generations are fast.
-			 */
-			if (boot_cpu_has(X86_FEATURE_AVX512F) &&
-			    boot_cpu_data.x86_vfm != INTEL_SKYLAKE_X)
-				static_branch_enable(&poly1305_use_avx512);
-		}
-	}
+	if (boot_cpu_data.x86_vfm == INTEL_SKYLAKE_X)
+		static_branch_enable(&poly1305_avoid_avx512);
 }
