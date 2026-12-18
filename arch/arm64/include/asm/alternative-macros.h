@@ -3,6 +3,7 @@
 #define __ASM_ALTERNATIVE_MACROS_H
 
 #include <linux/const.h>
+#include <linux/unique-sym.h>
 #include <vdso/bits.h>
 
 #include <asm/cpucaps.h>
@@ -61,6 +62,7 @@
 	ALTINSTR_ENTRY(cpucap)						\
 	".popsection\n"							\
 	".subsection 1\n"						\
+	ASM_UNIQUE_SYM_WITH_SIZE(altnew, 664f-663f)			\
 	"663:\n\t"							\
 	newinstr "\n"							\
 	"664:\n\t"							\
@@ -101,6 +103,7 @@
 	altinstruction_entry 661b, 663f, \cap, 662b-661b, 664f-663f
 	.popsection
 	.subsection 1
+	unique_sym_with_size altnew, 664f-663f
 663:	\insn2
 664:	.org	. - (664b-663b) + (662b-661b)
 	.org	. - (662b-661b) + (664b-663b)
@@ -144,6 +147,7 @@
 	.popsection
 	.subsection 1
 	.align 2	/* So GAS knows label 661 is suitably aligned */
+	unique_sym_with_size altnew, 662f-661f
 661:
 .endm
 
@@ -162,6 +166,7 @@
 662:
 	.if .Lasm_alt_mode==0
 	.subsection 1
+	unique_sym_with_size altnew, 664f-663f
 	.else
 	.previous
 	.endif
