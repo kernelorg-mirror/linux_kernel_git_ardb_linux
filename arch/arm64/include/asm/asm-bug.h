@@ -8,6 +8,7 @@
 #include <asm/brk-imm.h>
 
 #ifdef CONFIG_DEBUG_BUGVERBOSE
+#define BUG_ENTRY_SIZE	12
 #define _BUGVERBOSE_LOCATION(file, line) __BUGVERBOSE_LOCATION(file, line)
 #define __BUGVERBOSE_LOCATION(file, line)			\
 		.pushsection .rodata.str,"aMS",@progbits,1;	\
@@ -17,17 +18,21 @@
 		.long 14472b - .;				\
 		.short line;
 #else
+#define BUG_ENTRY_SIZE	8
 #define _BUGVERBOSE_LOCATION(file, line)
 #endif
 
 #ifdef CONFIG_GENERIC_BUG
 #define __BUG_ENTRY_START				\
-		.pushsection __bug_table,"aw";		\
+		.pushsection __bug_table, "aMS",	\
+			@progbits, BUG_ENTRY_SIZE;	\
 		.align 2;				\
 	14470:	.long 14471f - .;			\
 
 #define __BUG_ENTRY_END					\
 		.align 2;				\
+	14473:	.org 14470b + BUG_ENTRY_SIZE;		\
+		.org 14473b;				\
 		.popsection;				\
 	14471:
 
